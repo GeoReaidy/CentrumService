@@ -1,5 +1,5 @@
 import { ImageResponse } from "next/og";
-import { centrumBrandMarkDataUri } from "@/lib/brand-mark-data";
+import { FramedBrandMark } from "@/lib/framed-brand-mark";
 
 export const alt = "Centrum Service — local internet service in North Bekaa";
 export const size = {
@@ -26,13 +26,7 @@ export default function OpenGraphImage() {
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 22 }}>
-          <img
-            src={centrumBrandMarkDataUri}
-            alt=""
-            width={82}
-            height={82}
-            style={{ width: 82, height: 82, borderRadius: 20 }}
-          />
+          <FramedBrandMark size={82} borderRadius={20} />
           <div
             style={{
               display: "flex",
