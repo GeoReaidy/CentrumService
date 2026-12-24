@@ -36,6 +36,7 @@ Keep these two generated files together:
 ## Requirements
 
 - MikroTik RouterOS **7.15 or newer**.
+- The updated Centrum \`network-monitor\` function must be deployed before importing this script.
 - The router must be able to reach the internet and the Centrum Supabase Edge Function over HTTPS.
 - Use an administrator account with permission to create scripts, schedulers, ping targets, and use \`/tool fetch\`.
 
@@ -68,7 +69,7 @@ Run these commands in WinBox Terminal:
 /system scheduler print detail where name=\"centrum-monitor\"
 \`\`\`
 
-The scheduler should show \`interval=30s\` and should not have the disabled flag.
+The scheduler should show \`interval=30s\` and should not have the disabled flag. The router pings its targets locally on that schedule and sends changes immediately. Every 90 seconds it sends a refresh to confirm the router is still active, update latency, and check for changed assignments.
 
 Run an immediate manual check whenever needed:
 
@@ -76,7 +77,7 @@ Run an immediate manual check whenever needed:
 /system script run centrum-monitor
 \`\`\`
 
-Then return to **Centrum Admin → Network → Monitoring Agents** and check for a fresh heartbeat. In the service node list, reachable nodes should show the average round-trip time of their successful ping replies in milliseconds.
+Then return to **Centrum Admin → Network → Monitoring Agents** and check for a fresh heartbeat. After installing the script or rebooting the router, allow one scheduled run after the initial target download. In the service node list, reachable nodes should show the average round-trip time of their successful ping replies in milliseconds.
 
 ## If the scheduler is disabled
 
@@ -118,7 +119,7 @@ If the setup file is lost or exposed, or you need to install a newer script, ope
 
 ### TLS certificate note
 
-The current Centrum-generated RouterOS script uses \`check-certificate=no\` because the existing router setup previously did not trust the required HTTPS certificate chain. Once the router has the correct CA trust configured, change both occurrences in the generated script to \`check-certificate=yes\`.
+The current Centrum-generated RouterOS script uses \`check-certificate=no\` because the existing router setup previously did not trust the required HTTPS certificate chain. Once the router has the correct CA trust configured, change it to \`check-certificate=yes\`.
 
 ## Security cleanup
 
@@ -159,32 +160,32 @@ export function buildMonitorAgentSetupScript({ agentName, endpoint, token }: Mon
 # It does not modify routes, firewall, PPPoE, queues, or customer configuration.
 #
 # NOTE: check-certificate=no is retained for the current Centrum RouterOS setup.
-# Once the router trusts the Supabase certificate chain, change both occurrences to yes.
+# Once the router trusts the Supabase certificate chain, change it to yes.
 
 /system scheduler remove [find where name="centrum-monitor"]
 /system script remove [find where name="centrum-monitor"]
 
 /system script
 add name=centrum-monitor source={
+    :if ([/system script job print count-only where script="centrum-monitor"] > 1) do={ :return; };
+
     :local endpoint "${safeEndpoint}";
     :local monitorKey "${safeToken}";
     :local authHeader ("X-Centrum-Monitor-Key:" . $monitorKey);
-    :local response;
-
-    :onerror fetchError in={
-        :set response [/tool fetch url=$endpoint http-method=get http-header-field=$authHeader check-certificate=no output=user as-value];
-    } do={
-        :log warning ("Centrum monitor: could not fetch assigned targets: " . $fetchError);
-        :return;
+    :global centrumMonitorTargets;
+    :global centrumMonitorStates;
+    :global centrumMonitorRefreshAt;
+    :local uptimeNow [/system resource get uptime];
+    :local refreshDue true;
+    :if ([:typeof $centrumMonitorRefreshAt] = "time") do={
+        :set refreshDue ($uptimeNow >= $centrumMonitorRefreshAt);
     };
 
-    :if (($response->"status") != "finished") do={
-        :log warning "Centrum monitor: target request did not finish";
-        :return;
-    };
-
-    :local payload [:deserialize from=json value=($response->"data")];
-    :local targets ($payload->"targets");
+    :local targets [:toarray ""];
+    :if ([:typeof $centrumMonitorTargets] = "array") do={ :set targets $centrumMonitorTargets; };
+    :local sentStates [:toarray ""];
+    :if ([:typeof $centrumMonitorStates] = "array") do={ :set sentStates $centrumMonitorStates; };
+    :local observedStates [:toarray ""];
     :local reportsJson "[";
     :local firstReport true;
 
@@ -209,20 +210,35 @@ add name=centrum-monitor source={
             :set latencyJson ((($totalRttNs / $received) + 500000) / 1000000);
         };
 
-        :if (!$firstReport) do={ :set reportsJson ($reportsJson . ","); };
-        :set reportsJson ($reportsJson . "{\\\"node_id\\\":\\\"" . $nodeId . "\\\",\\\"status\\\":\\\"" . $state . "\\\",\\\"latency_ms\\\":" . $latencyJson . "}");
-        :set firstReport false;
-    };
-
-    :if (!$firstReport) do={
-        :set reportsJson ($reportsJson . "]");
-        :local body ("{\\\"reports\\\":" . $reportsJson . "}");
-        :onerror postError in={
-            /tool fetch url=$endpoint http-method=post http-header-field=("Content-Type:application/json," . $authHeader) http-data=$body check-certificate=no output=none;
-        } do={
-            :log warning ("Centrum monitor: failed to report probe batch: " . $postError);
+        :local stateKey ($targetIp . "|" . $state);
+        :set ($observedStates->$nodeId) $stateKey;
+        :if ($refreshDue || (($sentStates->$nodeId) != $stateKey)) do={
+            :if (!$firstReport) do={ :set reportsJson ($reportsJson . ","); };
+            :set reportsJson ($reportsJson . "{\\\"node_id\\\":\\\"" . $nodeId . "\\\",\\\"ip\\\":\\\"" . $targetIp . "\\\",\\\"status\\\":\\\"" . $state . "\\\",\\\"latency_ms\\\":" . $latencyJson . "}");
+            :set firstReport false;
         };
     };
+
+    :if ($firstReport && !$refreshDue) do={ :return; };
+    :local body ("{\\\"sync_targets\\\":true,\\\"reports\\\":" . $reportsJson . "]}");
+    :local payload;
+    :onerror postError in={
+        :local response [/tool fetch url=$endpoint http-method=post http-header-field=("Content-Type:application/json," . $authHeader) http-data=$body check-certificate=no output=user as-value];
+        :set payload [:deserialize from=json value=($response->"data") options=json.no-string-conversion];
+    } do={
+        :log warning ("Centrum monitor: failed to sync probes: " . $postError);
+        :return;
+    };
+
+    :local updatedTargets ($payload->"targets");
+    :if ((($payload->"ok") != true) || ([:typeof $updatedTargets] != "array")) do={
+        :log warning "Centrum monitor: unexpected sync response";
+        :return;
+    };
+
+    :set centrumMonitorTargets $updatedTargets;
+    :set centrumMonitorStates $observedStates;
+    :if ($refreshDue) do={ :set centrumMonitorRefreshAt ($uptimeNow + 90s); };
 }
 
 /system scheduler

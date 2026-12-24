@@ -1,11 +1,13 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 type ProbeStatus = "up" | "down" | "unknown";
-type ProbeReport = { node_id?: unknown; status?: unknown; latency_ms?: unknown };
-type ProbeBody = ProbeReport & { reports?: unknown };
+type ProbeReport = { node_id?: unknown; ip?: unknown; status?: unknown; latency_ms?: unknown };
+type ProbeBody = ProbeReport & { reports?: unknown; sync_targets?: unknown };
 type MonitorAgent = { id: string; name: string; router_ip: string | null };
+type AssignedTarget = { id: string; name: string; ip: string };
+type NormalizedReport = { nodeId: string; ip: unknown; status: ProbeStatus | null; latencyMs: number | null };
 
-const MAX_BODY_BYTES = 8_000;
+const MAX_BODY_BYTES = 16_000;
 const STALE_AFTER_MS = 150_000;
 
 function json(body: unknown, status = 200) {
@@ -92,18 +94,52 @@ async function touchAgent(agentId: string, now: string) {
   await writeSetting("monitor_heartbeat_at", now);
 }
 
+async function getAssignedTargets(agentId: string): Promise<AssignedTarget[]> {
+  const { data, error } = await admin
+    .from("monitor_agent_targets")
+    .select("node:nodes!inner(id,name,monitor_ip)")
+    .eq("agent_id", agentId)
+    .eq("node.monitor_enabled", true)
+    .not("node.monitor_ip", "is", null);
+  if (error) throw error;
+
+  const assignments = (data ?? []) as unknown as {
+    node: { id: string; name: string; monitor_ip: string };
+  }[];
+  return assignments
+    .map(({ node }) => ({ id: node.id, name: node.name, ip: node.monitor_ip }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+async function recordReports(agentId: string, reports: NormalizedReport[], now: string) {
+  if (!reports.length) return;
+
+  const { error } = await admin.from("monitor_probe_results").upsert(
+    reports.map((report) => ({
+      agent_id: agentId,
+      node_id: report.nodeId,
+      status: report.status,
+      latency_ms: report.status === "up" ? report.latencyMs : null,
+      reported_at: now,
+    })),
+    { onConflict: "agent_id,node_id" },
+  );
+  if (error) throw error;
+}
+
 async function refreshAutomaticNetworkStatus() {
-  const [{ data: nodes, error: nodesError }, { data: agents, error: agentsError }, { data: maintenanceRow, error: maintenanceError }] = await Promise.all([
+  const [{ data: nodes, error: nodesError }, { data: agents, error: agentsError }, { data: settingsRows, error: settingsError }] = await Promise.all([
     admin.from("nodes").select("probe_status,last_checked_at").eq("monitor_enabled", true).not("monitor_ip", "is", null),
     admin.from("monitor_agents").select("last_heartbeat_at").eq("enabled", true),
-    admin.from("system_settings").select("value").eq("key", "global_maintenance").maybeSingle(),
+    admin.from("system_settings").select("key,value").in("key", ["global_maintenance", "network_status"]),
   ]);
 
   if (nodesError) throw nodesError;
   if (agentsError) throw agentsError;
-  if (maintenanceError) throw maintenanceError;
+  if (settingsError) throw settingsError;
 
-  const globalMaintenance = maintenanceRow?.value?.toLowerCase() === "true";
+  const settings = new Map((settingsRows ?? []).map((row) => [row.key, row.value]));
+  const globalMaintenance = settings.get("global_maintenance")?.toLowerCase() === "true";
   const monitored = nodes ?? [];
   const enabledAgents = agents ?? [];
   const staleBefore = Date.now() - STALE_AFTER_MS;
@@ -133,7 +169,7 @@ async function refreshAutomaticNetworkStatus() {
   else if (!fresh.length && enabledAgents.length > 0 && freshAgents === 0 && anyAgentHasReported) label = "Monitoring Unavailable";
   else label = "Monitoring Pending";
 
-  await writeSetting("network_status", label);
+  if (settings.get("network_status") !== label) await writeSetting("network_status", label);
   return {
     label,
     monitored: monitored.length,
@@ -157,34 +193,14 @@ Deno.serve(async (request) => {
     if (request.method === "GET") {
       await touchAgent(agent.id, now);
 
-      const { data: assignments, error: assignmentError } = await admin
-        .from("monitor_agent_targets")
-        .select("node_id")
-        .eq("agent_id", agent.id);
-      if (assignmentError) throw assignmentError;
-
-      const nodeIds = (assignments ?? []).map((row) => row.node_id as string);
-      let targets: Array<{ id: string; name: string; monitor_ip: string }> = [];
-
-      if (nodeIds.length) {
-        const { data, error } = await admin
-          .from("nodes")
-          .select("id,name,monitor_ip")
-          .in("id", nodeIds)
-          .eq("monitor_enabled", true)
-          .not("monitor_ip", "is", null)
-          .order("name", { ascending: true });
-        if (error) throw error;
-        targets = (data ?? []) as Array<{ id: string; name: string; monitor_ip: string }>;
-      }
-
+      const targets = await getAssignedTargets(agent.id);
       const network = await refreshAutomaticNetworkStatus();
       return json({
         ok: true,
         generated_at: now,
         agent: { id: agent.id, name: agent.name },
         network,
-        targets: targets.map((node) => ({ id: node.id, name: node.name, ip: node.monitor_ip })),
+        targets,
       });
     }
 
@@ -202,24 +218,47 @@ Deno.serve(async (request) => {
         return json({ error: "Invalid request.", request_id: rid }, 400);
       }
 
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return json({ error: "Invalid request.", request_id: rid }, 400);
+      }
+
+      const syncTargets = body.sync_targets === true;
       const isBatch = Array.isArray(body.reports);
       const rawReports = isBatch ? body.reports as ProbeReport[] : [body];
-      if (!rawReports.length || rawReports.length > 100) {
+      if ((syncTargets && !isBatch) || (!syncTargets && !rawReports.length) || rawReports.length > 100) {
         return json({ error: "Invalid probe batch.", request_id: rid }, 400);
+      }
+      if (rawReports.some((report) => !report || typeof report !== "object" || Array.isArray(report))) {
+        return json({ error: "Invalid probe report.", request_id: rid }, 400);
       }
 
       const reports = rawReports.map((report) => ({
         nodeId: typeof report.node_id === "string" ? report.node_id.trim() : "",
+        ip: report.ip,
         status: normalizeStatus(report.status),
         latencyMs: normalizeLatency(report.latency_ms),
       }));
-      if (reports.some((report) => !report.nodeId || !report.status)) {
+      if (reports.some((report) => !report.nodeId || !report.status || (syncTargets && (typeof report.ip !== "string" || !report.ip)))) {
         return json({ error: "Invalid probe report.", request_id: rid }, 400);
       }
 
       const nodeIds = reports.map((report) => report.nodeId);
       if (new Set(nodeIds).size !== nodeIds.length) {
         return json({ error: "Duplicate nodes in probe batch.", request_id: rid }, 400);
+      }
+
+      if (syncTargets) {
+        const targets = await getAssignedTargets(agent.id);
+        const ipsById = new Map(targets.map(({ id, ip }) => [id, ip]));
+        // Ignore results from outdated assignments and return the current targets.
+        const accepted = reports.filter(({ nodeId, ip }) => ipsById.get(nodeId) === ip);
+        await recordReports(agent.id, accepted, now);
+        await touchAgent(agent.id, now);
+        await refreshAutomaticNetworkStatus();
+        return json({
+          ok: true,
+          targets: targets.map(({ id, ip }) => ({ id, ip })),
+        });
       }
 
       const [{ data: assignments, error: assignmentError }, { data: nodes, error: nodeError }] = await Promise.all([
@@ -236,19 +275,7 @@ Deno.serve(async (request) => {
       const disabledNode = nodeIds.find((nodeId) => !enabledIds.has(nodeId));
       if (disabledNode) return json({ error: "Unknown or disabled node.", request_id: rid }, 404);
 
-      const { error: reportError } = await admin
-        .from("monitor_probe_results")
-        .upsert(
-          reports.map((report) => ({
-            agent_id: agent.id,
-            node_id: report.nodeId,
-            status: report.status,
-            latency_ms: report.status === "up" ? report.latencyMs : null,
-            reported_at: now,
-          })),
-          { onConflict: "agent_id,node_id" },
-        );
-      if (reportError) throw reportError;
+      await recordReports(agent.id, reports, now);
 
       // GET refreshes the heartbeat and global network status once per monitoring
       // cycle. Avoid repeating those expensive global queries for probe POSTs.
