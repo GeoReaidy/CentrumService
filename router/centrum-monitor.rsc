@@ -7,8 +7,8 @@
 #   __EDGE_FUNCTION_URL__ -> https://YOUR_PROJECT.supabase.co/functions/v1/network-monitor
 #   __MONITOR_KEY__       -> the credential generated for this monitoring agent
 #
-# This script only fetches this agent's assigned target list, pings each target,
-# and posts its status. It does not modify routes, firewall, PPPoE, queues, or
+# This script only fetches this agent's assigned target list and reports
+# ping status and latency. It does not modify routes, firewall, PPPoE, queues, or
 # customer configuration.
 
 /system scheduler remove [find where name="centrum-monitor"]
@@ -40,11 +40,25 @@ add name=centrum-monitor source={
         :local nodeId ($target->"id");
         :local nodeName ($target->"name");
         :local targetIp ($target->"ip");
-        :local received [/ping address=$targetIp count=3 interval=300ms];
-        :local state "down";
-        :if ($received > 0) do={ :set state "up"; };
+        :local pingReplies [/ping address=$targetIp count=3 interval=300ms as-value];
+        :local received 0;
+        :local totalRttNs 0;
+        :foreach reply in=$pingReplies do={
+            :local roundTrip ($reply->"time");
+            :if (([:typeof $roundTrip] = "time") && ([:typeof ($reply->"status")] != "str")) do={
+                :set received ($received + 1);
+                :set totalRttNs ($totalRttNs + [:tonsec $roundTrip]);
+            };
+        };
 
-        :local body ("{\"node_id\":\"" . $nodeId . "\",\"status\":\"" . $state . "\"}");
+        :local state "down";
+        :local latencyJson "null";
+        :if ($received > 0) do={
+            :set state "up";
+            :set latencyJson ((($totalRttNs / $received) + 500000) / 1000000);
+        };
+
+        :local body ("{\"node_id\":\"" . $nodeId . "\",\"status\":\"" . $state . "\",\"latency_ms\":" . $latencyJson . "}");
         :onerror postError in={
             /tool fetch url=$endpoint http-method=post http-header-field=("Content-Type:application/json," . $authHeader) http-data=$body check-certificate=no output=none;
         } do={
