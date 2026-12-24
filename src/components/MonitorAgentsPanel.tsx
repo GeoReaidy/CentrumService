@@ -383,12 +383,12 @@ export function MonitorAgentsPanel({ nodes }: Props) {
           <div className="monitor-script-heading">
             <div>
               <strong>Setup files — {generatedScript.agentName}</strong>
-              <small>Download both files. The .rsc contains this monitor's private credential; the README contains the WinBox installation and verification commands.</small>
+              <small>Upload the .rsc through WinBox Files, then run the import command from the README. Keep the .rsc private because it contains the monitor credential.</small>
             </div>
             <div className="plan-actions">
               <button type="button" className="btn btn-primary btn-compact" onClick={downloadGeneratedScript}>Download .rsc</button>
               <button type="button" className="btn btn-secondary btn-compact" onClick={downloadGeneratedInstructions}>Download instructions (.md)</button>
-              <button type="button" className="btn btn-secondary btn-compact" onClick={() => void copyGeneratedScript()}>Copy Script</button>
+              <button type="button" className="btn btn-secondary btn-compact" onClick={() => void copyGeneratedScript()}>Copy .rsc contents</button>
               <button type="button" className="btn btn-secondary btn-compact" onClick={() => setGeneratedScript(null)}>Close</button>
             </div>
           </div>

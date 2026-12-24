@@ -52,7 +52,7 @@ Keep these two generated files together:
    /import file-name=\"${scriptFileName}\" verbose=yes dry-run
    \`\`\`
 
-6. Install the monitoring agent:
+6. Import the uploaded file from a fresh terminal prompt:
 
    \`\`\`routeros
    /import file-name=\"${scriptFileName}\"
@@ -65,11 +65,11 @@ The generated file removes an older \`centrum-monitor\` script/scheduler with th
 Run these commands in WinBox Terminal:
 
 \`\`\`routeros
-/system script print detail where name=\"centrum-monitor\"
-/system scheduler print detail where name=\"centrum-monitor\"
+/system script print count-only where name=\"centrum-monitor\"
+/system scheduler print where name=\"centrum-monitor\"
 \`\`\`
 
-The scheduler should show \`interval=30s\` and should not have the disabled flag. The router pings its targets locally on that schedule and sends changes immediately. Every 90 seconds it sends a refresh to confirm the router is still active, update latency, and check for changed assignments.
+The first command should print \`1\`. The scheduler should show \`interval=30s\` and should not have the disabled flag. The router pings its targets locally on that schedule and sends changes on the next check. Every 90 seconds it sends a refresh to confirm the router is still active, update latency, and check for changed assignments.
 
 Run an immediate manual check whenever needed:
 
@@ -102,6 +102,8 @@ Run the script once immediately afterward:
 \`\`\`
 
 Warnings here normally indicate an HTTPS/fetch problem or a failed report.
+
+If importing the file fails, note RouterOS's first error and its line number. The install file and verbose import output can expose the monitor credential.
 
 ### Check that the router can ping its assigned nodes
 
@@ -162,88 +164,98 @@ export function buildMonitorAgentSetupScript({ agentName, endpoint, token }: Mon
 # NOTE: check-certificate=no is retained for the current Centrum RouterOS setup.
 # Once the router trusts the Supabase certificate chain, change it to yes.
 
-/system scheduler remove [find where name="centrum-monitor"]
-/system script remove [find where name="centrum-monitor"]
+# Parse the installer as one block before changing the installed monitor.
+{
+    :foreach job in=[/system scheduler find where name="centrum-monitor"] do={ /system scheduler remove $job; };
+    :foreach installed in=[/system script find where name="centrum-monitor"] do={ /system script remove $installed; };
 
-/system script
-add name=centrum-monitor source={
-    :if ([/system script job print count-only where script="centrum-monitor"] > 1) do={ :return; };
+    /system script add name=centrum-monitor source={
+        :local syncMonitor do={
+            :if ([/system script job print count-only as-value where script="centrum-monitor"] > 1) do={ :return 0; };
 
-    :local endpoint "${safeEndpoint}";
-    :local monitorKey "${safeToken}";
-    :local authHeader ("X-Centrum-Monitor-Key:" . $monitorKey);
+            :local endpoint "${safeEndpoint}";
+            :local monitorKey "${safeToken}";
+            :local authHeader ("X-Centrum-Monitor-Key:" . $monitorKey);
+            :global centrumMonitorTargets;
+            :global centrumMonitorStates;
+            :global centrumMonitorRefreshAt;
+            :local uptimeNow [/system resource get uptime];
+            :local refreshDue true;
+            :if ([:typeof $centrumMonitorRefreshAt] = "time") do={
+                :set refreshDue ($uptimeNow >= $centrumMonitorRefreshAt);
+            };
+
+            :local targets [:toarray ""];
+            :if ([:typeof $centrumMonitorTargets] = "array") do={ :set targets $centrumMonitorTargets; };
+            :local sentStates [:toarray ""];
+            :if ([:typeof $centrumMonitorStates] = "array") do={ :set sentStates $centrumMonitorStates; };
+            :local observedStates [:toarray ""];
+            :local reportsJson "[";
+            :local firstReport true;
+
+            :foreach target in=$targets do={
+                :local nodeId ($target->"id");
+                :local targetIp [:tostr ($target->"ip")];
+                :local pingReplies [/ping address=$targetIp count=3 interval=300ms as-value];
+                :local received 0;
+                :local totalRttNs 0;
+                :foreach reply in=$pingReplies do={
+                    :local roundTrip ($reply->"time");
+                    :if (([:typeof $roundTrip] = "time") && ([:typeof ($reply->"status")] != "str")) do={
+                        :set received ($received + 1);
+                        :set totalRttNs ($totalRttNs + [:tonsec $roundTrip]);
+                    };
+                };
+
+                :local state "down";
+                :local latencyJson "null";
+                :if ($received > 0) do={
+                    :set state "up";
+                    :set latencyJson ((($totalRttNs / $received) + 500000) / 1000000);
+                };
+
+                :local stateKey ($targetIp . "|" . $state);
+                :set ($observedStates->$nodeId) $stateKey;
+                :if ($refreshDue || (($sentStates->$nodeId) != $stateKey)) do={
+                    :if (!$firstReport) do={ :set reportsJson ($reportsJson . ","); };
+                    :set reportsJson ($reportsJson . "{\\\"node_id\\\":\\\"" . $nodeId . "\\\",\\\"ip\\\":\\\"" . $targetIp . "\\\",\\\"status\\\":\\\"" . $state . "\\\",\\\"latency_ms\\\":" . $latencyJson . "}");
+                    :set firstReport false;
+                };
+            };
+
+            :if ($firstReport && !$refreshDue) do={ :return 0; };
+            :local body ("{\\\"sync_targets\\\":true,\\\"reports\\\":" . $reportsJson . "]}");
+            :local payload;
+            :onerror postError in={
+                :local response [/tool fetch url=$endpoint http-method=post http-header-field=("Content-Type:application/json," . $authHeader) http-data=$body check-certificate=no output=user as-value];
+                :set payload [:deserialize from=json value=($response->"data")];
+            } do={
+                :log warning ("Centrum monitor: failed to sync probes: " . $postError);
+                :return 0;
+            };
+
+            :local updatedTargets ($payload->"targets");
+            :if ((($payload->"ok") != true) || ([:typeof $updatedTargets] != "array")) do={
+                :log warning "Centrum monitor: unexpected sync response";
+                :return 0;
+            };
+
+            :set centrumMonitorTargets $updatedTargets;
+            :set centrumMonitorStates $observedStates;
+            :if ($refreshDue) do={ :set centrumMonitorRefreshAt ($uptimeNow + 90s); };
+        };
+        $syncMonitor;
+    };
+
     :global centrumMonitorTargets;
     :global centrumMonitorStates;
     :global centrumMonitorRefreshAt;
-    :local uptimeNow [/system resource get uptime];
-    :local refreshDue true;
-    :if ([:typeof $centrumMonitorRefreshAt] = "time") do={
-        :set refreshDue ($uptimeNow >= $centrumMonitorRefreshAt);
-    };
+    :set centrumMonitorTargets [:toarray ""];
+    :set centrumMonitorStates [:toarray ""];
+    :set centrumMonitorRefreshAt 0s;
 
-    :local targets [:toarray ""];
-    :if ([:typeof $centrumMonitorTargets] = "array") do={ :set targets $centrumMonitorTargets; };
-    :local sentStates [:toarray ""];
-    :if ([:typeof $centrumMonitorStates] = "array") do={ :set sentStates $centrumMonitorStates; };
-    :local observedStates [:toarray ""];
-    :local reportsJson "[";
-    :local firstReport true;
-
-    :foreach target in=$targets do={
-        :local nodeId ($target->"id");
-        :local targetIp ($target->"ip");
-        :local pingReplies [/ping address=$targetIp count=3 interval=300ms as-value];
-        :local received 0;
-        :local totalRttNs 0;
-        :foreach reply in=$pingReplies do={
-            :local roundTrip ($reply->"time");
-            :if (([:typeof $roundTrip] = "time") && ([:typeof ($reply->"status")] != "str")) do={
-                :set received ($received + 1);
-                :set totalRttNs ($totalRttNs + [:tonsec $roundTrip]);
-            };
-        };
-
-        :local state "down";
-        :local latencyJson "null";
-        :if ($received > 0) do={
-            :set state "up";
-            :set latencyJson ((($totalRttNs / $received) + 500000) / 1000000);
-        };
-
-        :local stateKey ($targetIp . "|" . $state);
-        :set ($observedStates->$nodeId) $stateKey;
-        :if ($refreshDue || (($sentStates->$nodeId) != $stateKey)) do={
-            :if (!$firstReport) do={ :set reportsJson ($reportsJson . ","); };
-            :set reportsJson ($reportsJson . "{\\\"node_id\\\":\\\"" . $nodeId . "\\\",\\\"ip\\\":\\\"" . $targetIp . "\\\",\\\"status\\\":\\\"" . $state . "\\\",\\\"latency_ms\\\":" . $latencyJson . "}");
-            :set firstReport false;
-        };
-    };
-
-    :if ($firstReport && !$refreshDue) do={ :return; };
-    :local body ("{\\\"sync_targets\\\":true,\\\"reports\\\":" . $reportsJson . "]}");
-    :local payload;
-    :onerror postError in={
-        :local response [/tool fetch url=$endpoint http-method=post http-header-field=("Content-Type:application/json," . $authHeader) http-data=$body check-certificate=no output=user as-value];
-        :set payload [:deserialize from=json value=($response->"data") options=json.no-string-conversion];
-    } do={
-        :log warning ("Centrum monitor: failed to sync probes: " . $postError);
-        :return;
-    };
-
-    :local updatedTargets ($payload->"targets");
-    :if ((($payload->"ok") != true) || ([:typeof $updatedTargets] != "array")) do={
-        :log warning "Centrum monitor: unexpected sync response";
-        :return;
-    };
-
-    :set centrumMonitorTargets $updatedTargets;
-    :set centrumMonitorStates $observedStates;
-    :if ($refreshDue) do={ :set centrumMonitorRefreshAt ($uptimeNow + 90s); };
+    /system scheduler add name=centrum-monitor interval=30s on-event=centrum-monitor start-time=startup disabled=no;
+    /system script run centrum-monitor;
 }
-
-/system scheduler
-add name=centrum-monitor interval=30s on-event=centrum-monitor start-time=startup disabled=no
-
-/system script run centrum-monitor
 `;
 }
