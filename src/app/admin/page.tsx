@@ -82,6 +82,14 @@ type DbTicket = {
   created_at: string;
 };
 
+type PendingSubscriberLink = {
+  id: number;
+  full_name: string;
+  created_at: string;
+};
+
+type OverviewQueue<Row> = { rows: Row[]; count: number } | null;
+
 type CoverageRegion = {
   id: number;
   name: string;
@@ -168,6 +176,9 @@ export default function AdminPage() {
   const [plans, setPlans] = useState<DbPlan[]>([]);
   const [nodes, setNodes] = useState<DbNode[]>([]);
   const [tickets, setTickets] = useState<DbTicket[]>([]);
+  const [activeTicketQueue, setActiveTicketQueue] = useState<OverviewQueue<DbTicket>>(null);
+  const [pendingLinkQueue, setPendingLinkQueue] = useState<OverviewQueue<PendingSubscriberLink>>(null);
+  const [refreshingQueues, setRefreshingQueues] = useState(false);
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [userSearch, setUserSearch] = useState("");
   const [userStatusFilter, setUserStatusFilter] = useState("all");
@@ -309,6 +320,38 @@ export default function AdminPage() {
     setTickets((data as DbTicket[] | null) ?? []);
   }, [supabase]);
 
+  const fetchOverviewQueues = useCallback(async () => {
+    if (!supabase) return;
+    setRefreshingQueues(true);
+    try {
+      const [activeTickets, pendingLinks] = await Promise.all([
+        supabase
+          .from("tickets")
+          .select("id,subject,status,created_at", { count: "exact" })
+          .in("status", ["open", "in_progress"])
+          .order("created_at", { ascending: false })
+          .limit(4),
+        supabase
+          .from("subscriber_link_requests")
+          .select("id,full_name,created_at", { count: "exact" })
+          .eq("status", "pending")
+          .order("created_at", { ascending: true })
+          .limit(4),
+      ]);
+
+      setActiveTicketQueue(activeTickets.error ? null : {
+        rows: activeTickets.data ?? [],
+        count: activeTickets.count ?? activeTickets.data?.length ?? 0,
+      });
+      setPendingLinkQueue(pendingLinks.error ? null : {
+        rows: pendingLinks.data ?? [],
+        count: pendingLinks.count ?? pendingLinks.data?.length ?? 0,
+      });
+    } finally {
+      setRefreshingQueues(false);
+    }
+  }, [supabase]);
+
   const fetchCoverageRegions = useCallback(async () => {
     if (!supabase) return;
     const { data, error } = await supabase
@@ -355,7 +398,7 @@ export default function AdminPage() {
         return;
       }
       setAccount(data.user);
-      await Promise.all([fetchMonitoringSettings(), fetchPlans(), fetchNodes(), fetchUsers(), fetchCustomerLocations(), fetchTickets(), fetchContactInquiries(), fetchCoverageRegions()]);
+      await Promise.all([fetchMonitoringSettings(), fetchPlans(), fetchNodes(), fetchUsers(), fetchCustomerLocations(), fetchTickets(), fetchContactInquiries(), fetchCoverageRegions(), fetchOverviewQueues()]);
       if (mounted) setIsLoading(false);
     }
 
@@ -376,7 +419,7 @@ export default function AdminPage() {
       mounted = false;
       subscription.unsubscribe();
     };
-  }, [router, supabase, fetchMonitoringSettings, fetchPlans, fetchNodes, fetchUsers, fetchCustomerLocations, fetchTickets, fetchContactInquiries, fetchCoverageRegions]);
+  }, [router, supabase, fetchMonitoringSettings, fetchPlans, fetchNodes, fetchUsers, fetchCustomerLocations, fetchTickets, fetchContactInquiries, fetchCoverageRegions, fetchOverviewQueues]);
 
   useEffect(() => {
     if (!supabase || !account) return;
@@ -530,7 +573,7 @@ export default function AdminPage() {
 
   const activeCustomerCount = users.filter((user) => user.service_status === "active").length;
   const activePlanCount = plans.filter((plan) => plan.is_active).length;
-  const openTickets = tickets.filter((ticket) => ticket.status !== "resolved");
+  const monitorIsStale = networkSummary.monitoredCount > 0 && !globalMaintenance && !heartbeatIsFresh(monitorHeartbeat);
   const offlineNodes = nodes.filter((node) =>
     node.monitor_enabled && !node.maintenance_mode && node.probe_status === "down" && heartbeatIsFresh(node.last_checked_at),
   );
@@ -583,12 +626,14 @@ export default function AdminPage() {
       fetchTickets(),
       fetchContactInquiries(),
       fetchCoverageRegions(),
+      fetchOverviewQueues(),
     ]);
   }
 
   function openWorkspace(workspace: AdminWorkspace) {
     setActiveWorkspace(workspace);
     setSelectedUserId(null);
+    if (workspace === "overview" && activeWorkspace !== "overview") void fetchOverviewQueues();
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -1074,10 +1119,62 @@ export default function AdminPage() {
                 <h2>Operations overview</h2>
                 <span className={"status-pill status-" + statusSlug(networkSummary.label)}>{networkSummary.label}</span>
               </div>
-              <section className={styles.briefing} aria-label="Needs attention">
+              <section className={`${styles.briefing} ${styles.attention}`} aria-label="Customer queues" aria-busy={refreshingQueues}>
+                <article className="card">
+                  <div className={styles.queueHeading}>
+                    <h3>Active tickets</h3>
+                    {activeTicketQueue && <span>{activeTicketQueue.count} open or in progress</span>}
+                  </div>
+                  {activeTicketQueue?.rows.length ? (
+                    <ul className={styles.queue}>
+                      {activeTicketQueue.rows.map((ticket) => (
+                        <li key={ticket.id}>
+                          <Link href={`/portal/tickets/${ticket.id}`} prefetch={false}>#{ticket.id} · {ticket.subject}</Link>
+                          <span>{ticket.status === "in_progress" ? "In progress" : "Open"}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="field-note">{activeTicketQueue ? "No active tickets." : "Active tickets could not be loaded."}</p>
+                  )}
+                  {newMessageCount > 0 && <button type="button" className="btn btn-secondary btn-compact" onClick={() => {
+                    setContactSearch("");
+                    setContactStatusFilter("new");
+                    setSupportSection("messages");
+                    openWorkspace("support");
+                  }}>{newMessageCount} new contact {newMessageCount === 1 ? "message" : "messages"}</button>}
+                </article>
+                <article className="card">
+                  <div className={styles.queueHeading}>
+                    <h3>Subscriber link requests</h3>
+                    {pendingLinkQueue && <span>{pendingLinkQueue.count} awaiting review</span>}
+                  </div>
+                  {pendingLinkQueue?.rows.length ? (
+                    <ul className={styles.queue}>
+                      {pendingLinkQueue.rows.map((request) => (
+                        <li key={request.id}>
+                          <strong>#{request.id} · {request.full_name}</strong>
+                          <time dateTime={request.created_at}>{formatRelativeTime(request.created_at)}</time>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="field-note">{pendingLinkQueue ? "No pending subscriber link requests." : "Subscriber link requests could not be loaded."}</p>
+                  )}
+                  <Link href="/admin/subscriber-links" className="btn btn-secondary btn-compact">Review subscriber links</Link>
+                </article>
+                {(!activeTicketQueue || !pendingLinkQueue) && (
+                  <button type="button" className="btn btn-secondary btn-compact" onClick={() => void fetchOverviewQueues()} disabled={refreshingQueues}>
+                    {refreshingQueues ? "Refreshing…" : "Retry customer queues"}
+                  </button>
+                )}
+              </section>
+
+              <section className={`${styles.briefing} ${styles.attention}`} aria-label="Network and renewals">
                 <article className="card">
                   <div className={styles.queueHeading}><h3>Network</h3><span>{networkSummary.upCount} / {networkSummary.monitoredCount} online</span></div>
                   <p className="field-note">Last monitor heartbeat: {formatRelativeTime(monitorHeartbeat)}</p>
+                  {monitorIsStale && <p className="form-alert form-alert-error">The monitor heartbeat is stale or missing.</p>}
                   {offlineNodes.length ? (
                     <ul className={styles.queue}>
                       {offlineNodes.slice(0, 3).map((node) => <li key={node.id}><strong>{node.name}</strong><span>Offline</span></li>)}
@@ -1102,20 +1199,6 @@ export default function AdminPage() {
                   <Link href="/admin/revenue#collections" className="btn btn-secondary btn-compact">Review collections</Link>
                 </article>
 
-                <article className="card">
-                  <div className={styles.queueHeading}><h3>Support</h3><span>{openTickets.length} open in recent tickets</span></div>
-                  {openTickets.length ? (
-                    <ul className={styles.queue}>
-                      {openTickets.slice(0, 3).map((ticket) => <li key={ticket.id}><Link href={`/portal/tickets/${ticket.id}`}>{ticket.subject}</Link><span>#{ticket.id}</span></li>)}
-                    </ul>
-                  ) : <p className="field-note">{ticketError ? "Tickets unavailable." : "No recent open tickets."}</p>}
-                  {newMessageCount > 0 && <button type="button" className="btn btn-secondary btn-compact" onClick={() => {
-                    setContactSearch("");
-                    setContactStatusFilter("new");
-                    setSupportSection("messages");
-                    openWorkspace("support");
-                  }}>{newMessageCount} new contact {newMessageCount === 1 ? "message" : "messages"}</button>}
-                </article>
               </section>
 
               <dl className={styles.metrics}>

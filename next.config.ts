@@ -49,6 +49,7 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  ...(isDevelopment ? { allowedDevOrigins: ["127.0.0.1"] } : {}),
   async headers() {
     return [{ source: "/(.*)", headers: securityHeaders }];
   },

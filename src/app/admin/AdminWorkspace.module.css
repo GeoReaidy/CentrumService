@@ -219,6 +219,15 @@
   gap: .85rem;
 }
 
+.attention {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+}
+
+.attention > button {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
 .briefing > article {
   display: grid;
   align-content: start;
