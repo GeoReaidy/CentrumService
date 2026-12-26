@@ -52,7 +52,7 @@ export function SecurityDevicesCard() {
           {devices.map((device) => <div className="security-list-row" key={device.id}><div><strong>{device.label}</strong><small>Last seen {new Date(device.last_seen_at).toLocaleString()}</small></div><button type="button" className="btn btn-secondary btn-compact" onClick={() => void forget(device.id)}>Forget</button></div>)}
         </div>
       ) : <p className="empty-state">No recognized browser has been registered yet.</p>}
-      <button type="button" className="btn btn-danger" onClick={() => void notMe()}>This wasn’t me — sign out everywhere</button>
+      <button type="button" className="btn btn-danger" onClick={() => void notMe()}>Sign out everywhere</button>
       <p className="field-note">This revokes every refresh token. Existing short-lived access tokens remain valid until they expire.</p>
       {message ? <p className="form-alert">{message}</p> : null}
     </article>

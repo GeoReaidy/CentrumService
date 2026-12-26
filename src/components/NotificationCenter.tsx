@@ -104,6 +104,9 @@ export function NotificationCenter() {
   const [notifications, setNotifications] = useState<NotificationRow[]>([]);
   const [announcementContent, setAnnouncementContent] = useState<Record<string, LocalizedAnnouncement>>({});
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [clearingInbox, setClearingInbox] = useState(false);
+  const [clearError, setClearError] = useState('');
   const [snoozedUntil, setSnoozedUntil] = useState<Record<number, number>>({});
   const [clock, setClock] = useState(Date.now());
   const [loadError, setLoadError] = useState('');
@@ -200,6 +203,8 @@ export function NotificationCenter() {
       const nextUser = session?.user ?? null;
       setUser(nextUser);
       setDrawerOpen(false);
+      setShowHistory(false);
+      setClearError('');
       if (!nextUser) {
         setIsAdmin(false);
         setNotifications([]);
@@ -291,19 +296,29 @@ export function NotificationCenter() {
     }
   }
 
-  async function markAllRead() {
-    if (!supabase || !user || unreadNotifications.length === 0) return;
+  async function clearInbox() {
+    if (!supabase || !user || clearingInbox || unreadNotifications.length === 0) return;
+    const lastSeenId = Math.max(...notifications.map(({ id }) => id));
     const readAt = new Date().toISOString();
-    const unreadIds = unreadNotifications.map((item) => item.id);
-    setNotifications((current) => current.map((item) => unreadIds.includes(item.id) ? { ...item, read_at: readAt } : item));
-    const { error } = await supabase
-      .from('notifications')
-      .update({ read_at: readAt })
-      .eq('recipient_id', user.id)
-      .is('read_at', null);
-    if (error) {
-      console.error('Mark all notifications read failed', error);
-      void fetchNotifications(user.id);
+    setClearingInbox(true);
+    setClearError('');
+    try {
+      const { error } = await supabase
+        .from('notifications')
+        .update({ read_at: readAt })
+        .eq('recipient_id', user.id)
+        .lte('id', lastSeenId)
+        .is('read_at', null);
+      if (error) throw error;
+      setNotifications((current) => current.map((item) =>
+        item.recipient_id === user.id && !item.read_at && item.id <= lastSeenId ? { ...item, read_at: readAt } : item,
+      ));
+      setShowHistory(false);
+    } catch (error) {
+      console.error('Clear notifications failed', error);
+      setClearError('Could not clear notifications. Try again.');
+    } finally {
+      setClearingInbox(false);
     }
   }
 
@@ -319,6 +334,8 @@ export function NotificationCenter() {
   }
 
   if (!supabase || !user || (!preferences.in_app_enabled && visibleNotifications.length === 0)) return null;
+
+  const displayedNotifications = showHistory ? visibleNotifications : unreadNotifications;
 
   return (
     <div className="notification-center" aria-live="polite">
@@ -346,14 +363,16 @@ export function NotificationCenter() {
           </div>
 
           <div className="notification-drawer-actions">
-            <button type="button" className="btn btn-secondary btn-compact" onClick={() => void markAllRead()} disabled={!unreadNotifications.length}>Mark all read</button>
+            <button type="button" className="btn btn-secondary btn-compact" onClick={() => void clearInbox()} disabled={clearingInbox || !unreadNotifications.length}>{clearingInbox ? 'Clearing…' : 'Clear inbox'}</button>
+            <button type="button" className="btn btn-secondary btn-compact" aria-pressed={showHistory} onClick={() => setShowHistory((show) => !show)}>{showHistory ? 'Show unread' : 'History'}</button>
             <button type="button" className="btn btn-secondary btn-compact" onClick={() => { setDrawerOpen(false); router.push(isAdmin ? '/admin/account#notifications' : '/portal/account#notifications'); }}>Settings</button>
           </div>
 
           {loadError ? <p className="form-alert form-alert-error">{loadError}</p> : null}
+          {clearError ? <p className="form-alert form-alert-error" role="alert">{clearError}</p> : null}
 
           <div className="notification-list">
-            {visibleNotifications.length ? visibleNotifications.map((notification) => {
+            {displayedNotifications.length ? displayedNotifications.map((notification) => {
               const copy = localizedNotification(notification);
               return (
               <button
@@ -370,7 +389,7 @@ export function NotificationCenter() {
                 {copy.body ? <span className="notification-item-body">{copy.body}</span> : null}
               </button>
               );
-            }) : <p className="empty-state">No notifications yet.</p>}
+            }) : <p className="empty-state">{showHistory ? 'No notifications yet.' : 'No unread notifications.'}</p>}
           </div>
         </section>
       ) : null}

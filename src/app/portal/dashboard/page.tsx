@@ -1,6 +1,9 @@
 'use client';
 
 import Link from "next/link";
+import { paymentMethodLabel } from "@/lib/payment-methods";
+import { AdminSectionSwitch } from "@/components/AdminSectionSwitch";
+import styles from "./CustomerDashboard.module.css";
 import { useRouter } from "next/navigation";
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import type { User } from "@supabase/supabase-js";
@@ -40,7 +43,11 @@ const requestStatusLabels: Record<string, string> = {
   cancelled: "Cancelled",
 };
 
-type PortalWorkspace = "overview" | "service" | "billing" | "support" | "account";
+const workspaces = [
+  { id: "overview", label: "Overview" }, { id: "service", label: "Service" },
+  { id: "billing", label: "Billing" }, { id: "support", label: "Support" }, { id: "account", label: "Account" },
+] as const;
+type PortalWorkspace = (typeof workspaces)[number]["id"];
 type PortalMode = "simple" | "advanced";
 
 type DbTicket = {
@@ -521,11 +528,16 @@ export default function PortalDashboardPage() {
   const latestPayment = payments[0] ?? null;
   const customerNodeState = deriveCustomerNodeState(node, globalMaintenance, monitorHeartbeat);
   const latestTicket = tickets[0] ?? null;
-  const latestServiceRequest = serviceRequests[0] ?? null;
-  const recentAnnouncements = announcements.slice(0, 3);
+  const latestServiceRequest = serviceRequests.find((request) => String(request.id) === notificationDeepLink.highlightRequest) ?? serviceRequests[0] ?? null;
+  const highlightedNotice = announcements.find((notice) => String(notice.id) === notificationDeepLink.highlightAnnouncement);
+  const recentAnnouncements = highlightedNotice
+    ? [highlightedNotice, ...announcements.filter((notice) => notice.id !== highlightedNotice.id)].slice(0, 3)
+    : announcements.slice(0, 3);
 
   function scrollToSimpleSection(id: string) {
-    window.setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }), 0);
+    const section = document.getElementById(id);
+    if (section instanceof HTMLDetailsElement) section.open = true;
+    section?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
   if (portalMode === "simple") {
@@ -533,11 +545,7 @@ export default function PortalDashboardPage() {
       <section className="animate-fade-in portal-dashboard portal-simple-page">
         <div className="portal-console-header portal-simple-header">
           <div>
-            <div className={`badge badge-pulse page-badge customer-network-badge customer-network-${customerNodeState.key}`}>
-              Service: {customerNodeState.label}
-            </div>
             <h1>Welcome, {displayName}</h1>
-            <p className="page-intro">Everything you normally need from Centrum is right here on one page.</p>
           </div>
           <div className="section-actions portal-console-header-actions">
             <Link href="/portal/account" className="btn btn-primary">Account Settings</Link>
@@ -559,6 +567,26 @@ export default function PortalDashboardPage() {
         <div className="portal-simple-stack">
           <section className="portal-simple-summary-grid" aria-label="Account summary">
             <article className="card portal-simple-summary-card">
+              <div className="badge card-badge">Service</div>
+              <h2>Connection status</h2>
+              <span className={`status-pill customer-node-status customer-node-${customerNodeState.key}`}>{customerNodeState.label}</span>
+              <p className="field-note customer-node-message">{customerNodeState.message}</p>
+              <div className="dashboard-detail-list">
+                <span><strong>Account:</strong> {formatStatus(serviceStatus)}</span>
+                <span><strong>Address:</strong> {profile?.address ?? "Not provided"}</span>
+              </div>
+            </article>
+
+            <article className="card portal-simple-summary-card">
+              <div className="badge card-badge">Renewal</div>
+              <h2>{formatDate(profile?.renewal_date, locale)}</h2>
+              <span className={`status-pill ${renewalState.className}`}>{renewalState.label}</span>
+              {plan ? <p className="field-note">Current plan: ${plan.monthly_price_usd}/month</p> : null}
+              {latestPayment ? (
+                <p className="field-note">Last payment: ${Number(latestPayment.amount_usd).toFixed(2)} · {formatDateTime(latestPayment.paid_at, locale)}</p>
+              ) : <p className="field-note">No payment has been recorded yet.</p>}
+            </article>
+            <article className="card portal-simple-summary-card">
               <div className="badge card-badge">Your Plan</div>
               <h2>{plan ? localizedField(plan as unknown as Record<string, unknown>, "name", locale) : "No plan assigned"}</h2>
               {plan && localizedField(plan as unknown as Record<string, unknown>, "description", locale) ? <p className="plan-description">{localizedField(plan as unknown as Record<string, unknown>, "description", locale)}</p> : null}
@@ -579,34 +607,10 @@ export default function PortalDashboardPage() {
               </div>
             </article>
 
-            <article className="card portal-simple-summary-card">
-              <div className="badge card-badge">Service</div>
-              <h2>{customerNodeState.label}</h2>
-              <span className={`status-pill customer-node-status customer-node-${customerNodeState.key}`}>{customerNodeState.label}</span>
-              <p className="field-note customer-node-message">{customerNodeState.message}</p>
-              <div className="dashboard-detail-list">
-                <span><strong>Account:</strong> {formatStatus(serviceStatus)}</span>
-                <span><strong>Address:</strong> {profile?.address ?? "Not provided"}</span>
-              </div>
-            </article>
-
-            <article className="card portal-simple-summary-card">
-              <div className="badge card-badge">Renewal</div>
-              <h2>{formatDate(profile?.renewal_date, locale)}</h2>
-              <span className={`status-pill ${renewalState.className}`}>{renewalState.label}</span>
-              {plan ? <p className="field-note">Current plan: ${plan.monthly_price_usd}/month</p> : null}
-              {latestPayment ? (
-                <p className="field-note">Last payment: ${Number(latestPayment.amount_usd).toFixed(2)} · {formatDateTime(latestPayment.paid_at, locale)}</p>
-              ) : <p className="field-note">No payment has been recorded yet.</p>}
-            </article>
           </section>
 
           <article className="card portal-simple-actions-card">
-            <div>
-              <div className="badge card-badge">Quick Actions</div>
-              <h2>What do you need?</h2>
-              <p className="page-intro">The common actions are kept here so you do not need to dig through menus.</p>
-            </div>
+            <h2>Get help</h2>
             <div className="portal-simple-action-grid">
               <Link href="/portal/tickets/new" className="btn btn-primary">Report a Problem</Link>
               <button
@@ -639,10 +643,6 @@ export default function PortalDashboardPage() {
                   <span>Open →</span>
                 </Link>
               ) : <p className="empty-state">You have no active support tickets.</p>}
-              <div className="section-actions">
-                <Link href="/portal/tickets/new" className="btn btn-secondary">New Ticket</Link>
-                <Link href="/portal/live-chat" className="btn btn-secondary">Live Chat</Link>
-              </div>
             </article>
 
             <article className="card">
@@ -664,13 +664,11 @@ export default function PortalDashboardPage() {
                   <span>{formatDateTime(latestServiceRequest.created_at, locale)}</span>
                 </div>
               ) : <p className="empty-state">No service requests yet.</p>}
-              <button type="button" className="btn btn-secondary" onClick={() => scrollToSimpleSection("simple-service-request")}>New Service Request</button>
             </article>
           </section>
 
-          <article className="card portal-simple-request-card" id="simple-service-request">
-            <div className="badge card-badge">Service Request</div>
-            <h2>Ask Centrum for a service change</h2>
+          <details className={`card portal-simple-request-card ${styles.disclosure}`} id="simple-service-request">
+            <summary>Request a service change</summary>
             <p className="page-intro">Use this for a technician visit, plan change, relocation, equipment replacement, or another service request.</p>
             <form className="form-grid" onSubmit={submitServiceRequest}>
               <label>
@@ -697,11 +695,10 @@ export default function PortalDashboardPage() {
               {requestMessage ? <p className="form-alert form-alert-success">{requestMessage}</p> : null}
               <button className="btn btn-primary" type="submit" disabled={isSubmittingRequest}>{isSubmittingRequest ? "Sending..." : "Send Request"}</button>
             </form>
-          </article>
+          </details>
 
-          <article className="card portal-location-card" id="simple-location">
-            <div className="badge card-badge">Service Location</div>
-            <h2>Your saved service location</h2>
+          <details className={`card portal-location-card ${styles.disclosure}`} id="simple-location">
+            <summary>Manage service location</summary>
             <p className="page-intro">Keep your installation point saved so Centrum can find you quickly when support or a technician visit is needed.</p>
             <LocationCapture
               value={locationDraft}
@@ -721,25 +718,14 @@ export default function PortalDashboardPage() {
                 <button type="button" className="btn btn-secondary" disabled={locationSaving} onClick={() => void clearServiceLocation()}>Remove saved location</button>
               </div>
             ) : null}
-          </article>
+          </details>
 
-          <section className="portal-simple-two-col">
-            <article className="card">
-              <div className="badge card-badge">Billing</div>
-              <h2>Renewal & payment</h2>
-              <div className="dashboard-detail-list">
-                <span><strong>Next renewal:</strong> {formatDate(profile?.renewal_date, locale)}</span>
-                <span><strong>Status:</strong> {renewalState.label}</span>
-                {plan ? <span><strong>Plan price:</strong> ${plan.monthly_price_usd}/month</span> : null}
-                {latestPayment ? <span><strong>Last payment:</strong> ${Number(latestPayment.amount_usd).toFixed(2)} on {formatDateTime(latestPayment.paid_at, locale)}</span> : null}
-              </div>
-            </article>
-
+          {recentAnnouncements.length > 0 && (
             <article className="card">
               <div className="badge card-badge">Notices</div>
               <h2>Important updates</h2>
               <div className="portal-feed portal-simple-announcements">
-                {recentAnnouncements.length ? recentAnnouncements.map((announcement) => (
+                {recentAnnouncements.map((announcement) => (
                   <div
                     className={`portal-feed-item ${notificationDeepLink.highlightAnnouncement === String(announcement.id) ? "notification-highlight" : ""}`}
                     id={`announcement-${announcement.id}`}
@@ -749,19 +735,10 @@ export default function PortalDashboardPage() {
                     <p>{localizedField(announcement as unknown as Record<string, unknown>, "body", locale)}</p>
                     <span>{formatDateTime(announcement.created_at, locale)}</span>
                   </div>
-                )) : <p className="empty-state">No current announcements.</p>}
+                ))}
               </div>
             </article>
-          </section>
-
-          <article className="card portal-simple-settings-card">
-            <div>
-              <div className="badge card-badge">Account</div>
-              <h2>Need the full portal?</h2>
-              <p className="page-intro">Simple mode keeps the everyday tools on this page. Advanced mode restores the full workspace menu.</p>
-            </div>
-            <Link href="/portal/account" className="btn btn-secondary">Account Settings</Link>
-          </article>
+          )}
         </div>
       </section>
     );
@@ -771,13 +748,11 @@ export default function PortalDashboardPage() {
     <section className="animate-fade-in portal-dashboard portal-console-page">
       <div className="portal-console-header">
         <div>
-          <div className={`badge badge-pulse page-badge customer-network-badge customer-network-${customerNodeState.key}`}>Your Node: {customerNodeState.label}</div>
           <h1>Customer Portal</h1>
           <p className="page-intro">{formatWelcomeBack(displayName, locale)}</p>
         </div>
 
         <div className="section-actions portal-console-header-actions">
-          <Link href="/portal/account" className="btn btn-primary">Account Settings</Link>
           <button type="button" className="btn btn-secondary" onClick={handleSignOut}>Sign out</button>
         </div>
       </div>
@@ -793,116 +768,31 @@ export default function PortalDashboardPage() {
         />
       ) : null}
 
-      <div className="portal-console-shell">
-        <aside className="portal-console-sidebar">
-          <div className="admin-sidebar-section">
-            <span className="admin-sidebar-eyebrow">Portal</span>
-            <div className="admin-submenu portal-submenu">
-              <button type="button" className={`admin-submenu-item ${activeWorkspace === "overview" ? "is-active" : ""}`} onClick={() => setActiveWorkspace("overview")}>
-                <span><strong>Overview</strong><small>At a glance</small></span>
-              </button>
-              <button type="button" className={`admin-submenu-item ${activeWorkspace === "service" ? "is-active" : ""}`} onClick={() => setActiveWorkspace("service")}>
-                <span><strong>My Service</strong><small>Plan, node & requests</small></span>
-                <b>{openServiceRequestCount}</b>
-              </button>
-              <button type="button" className={`admin-submenu-item ${activeWorkspace === "billing" ? "is-active" : ""}`} onClick={() => setActiveWorkspace("billing")}>
-                <span><strong>Billing</strong><small>Renewal & payments</small></span>
-                <b>{payments.length}</b>
-              </button>
-              <button type="button" className={`admin-submenu-item ${activeWorkspace === "support" ? "is-active" : ""}`} onClick={() => setActiveWorkspace("support")}>
-                <span><strong>Support</strong><small>Tickets & notices</small></span>
-                <b>{tickets.length}</b>
-              </button>
-              <button type="button" className={`admin-submenu-item ${activeWorkspace === "account" ? "is-active" : ""}`} onClick={() => setActiveWorkspace("account")}>
-                <span><strong>Account</strong><small>Profile & settings</small></span>
-              </button>
-            </div>
-          </div>
-
-          <div className="admin-sidebar-section portal-sidebar-tools">
-            <span className="admin-sidebar-eyebrow">Quick Actions</span>
-            <Link href="/portal/live-chat" className="admin-tool-link">
-              <span><strong>Live Chat</strong><small>Talk to Centrum</small></span>
-              <span>→</span>
-            </Link>
-            <Link href="/portal/tickets/new" className="admin-tool-link">
-              <span><strong>New Ticket</strong><small>Ask for support</small></span>
-              <span>→</span>
-            </Link>
-            <Link href="/portal/account" className="admin-tool-link portal-account-tool-link">
-              <span><strong>Account Settings</strong><small>Password & deletion</small></span>
-              <span>→</span>
-            </Link>
-          </div>
-        </aside>
-
-        <div className="portal-console-content">
+      <AdminSectionSwitch label="Customer dashboard sections" sections={workspaces} selected={activeWorkspace} onSelect={setActiveWorkspace} />
+      <div className={styles.workspace}>
           {activeWorkspace === "overview" ? (
-            <div className="portal-workspace">
-              <div className="admin-workspace-heading portal-workspace-heading">
-                <div>
-                  <div className="badge card-badge">Overview</div>
-                  <h2>Your Centrum account</h2>
-                  <p className="page-intro">The important stuff first, without the whole portal stacked into one long page.</p>
-                </div>
-              </div>
-
-              <div className="portal-overview-grid">
-                <button type="button" className="admin-overview-card" onClick={() => setActiveWorkspace("service")}>
-                  <span className="admin-overview-label">Current Plan</span>
-                  <strong>{plan ? localizedField(plan as unknown as Record<string, unknown>, "name", locale) : "Not assigned"}</strong>
-                  <small>{plan ? formatPlanSpeedSummary(plan) : "Centrum has not assigned a plan yet."}</small>
-                  <span className="admin-overview-action">Open service →</span>
-                </button>
-
-                <button type="button" className="admin-overview-card" onClick={() => setActiveWorkspace("service")}>
-                  <span className="admin-overview-label">Connection</span>
-                  <strong>{customerNodeState.label}</strong>
-                  <small>{node?.name ? `${node.name}${node.latency_ms !== null ? ` · ${node.latency_ms} ms` : ""}` : "No service node assigned yet."}</small>
-                  <span className="admin-overview-action">View connection →</span>
-                </button>
-
-                <button type="button" className="admin-overview-card" onClick={() => setActiveWorkspace("billing")}>
-                  <span className="admin-overview-label">Next Renewal</span>
-                  <strong>{formatDate(profile?.renewal_date, locale)}</strong>
-                  <small>{renewalState.label}{plan ? ` · $${plan.monthly_price_usd}/month` : ""}</small>
-                  <span className="admin-overview-action">Open billing →</span>
-                </button>
-
-                <button type="button" className="admin-overview-card" onClick={() => setActiveWorkspace("support")}>
-                  <span className="admin-overview-label">Support</span>
-                  <strong>{formatActiveTicketCount(tickets.length, locale)}</strong>
-                  <small>{announcements.length ? formatRecentNoticeCount(announcements.length, locale) : "No current announcements."}</small>
-                  <span className="admin-overview-action">Open support →</span>
-                </button>
-              </div>
-
-              <div className="section-grid portal-overview-secondary">
-                <article className="card portal-overview-status-card">
-                  <div className="badge card-badge">Service Status</div>
-                  <div className="portal-overview-status-line">
-                    <span className={`status-pill customer-node-status customer-node-${customerNodeState.key}`}>{customerNodeState.label}</span>
-                    <span className={`status-pill status-${serviceStatus}`}>{formatStatus(serviceStatus)}</span>
-                  </div>
-                  <p className="field-note customer-node-message">{customerNodeState.message}</p>
-                  <div className="dashboard-detail-list">
-                    <span><strong>Node:</strong> {node?.name ?? "Not assigned"}</span>
-                    <span><strong>Address:</strong> {profile?.address ?? "Not provided"}</span>
-                    <span><strong>Activated:</strong> {formatDate(profile?.activation_date, locale)}</span>
-                  </div>
-                </article>
-
-                <article className="card portal-overview-actions-card">
-                  <div className="badge card-badge">Quick Actions</div>
-                  <h2>What do you need?</h2>
-                  <div className="portal-quick-action-grid">
-                    <Link href="/portal/tickets/new" className="btn btn-primary">Create Ticket</Link>
-                    <Link href="/portal/live-chat" className="btn btn-secondary">Start Live Chat</Link>
-                    <button type="button" className="btn btn-secondary" onClick={() => setActiveWorkspace("service")}>Service Request</button>
-                    <Link href="/portal/account" className="btn btn-secondary">Account Settings</Link>
-                  </div>
-                </article>
-              </div>
+            <div className={styles.overview}>
+              <article className="card">
+                <h2>Connection</h2>
+                <span className={`status-pill customer-node-status customer-node-${customerNodeState.key}`}>{customerNodeState.label}</span>
+                <p className="field-note">{customerNodeState.message}</p>
+                <strong>{plan ? localizedField(plan as unknown as Record<string, unknown>, "name", locale) : "No plan assigned"}</strong>
+                {plan && <p className="field-note">{formatPlanSpeedSummary(plan)}</p>}
+                {openServiceRequestCount > 0 && <p className="field-note">{openServiceRequestCount} active service {openServiceRequestCount === 1 ? "request" : "requests"}</p>}
+              </article>
+              <article className="card">
+                <h2>Next renewal</h2>
+                <strong>{formatDate(profile?.renewal_date, locale)}</strong>
+                <p><span className={`status-pill ${renewalState.className}`}>{renewalState.label}</span></p>
+                {plan && <p className="field-note">${plan.monthly_price_usd}/month</p>}
+                {latestPayment && <p className="field-note">Last payment ${Number(latestPayment.amount_usd).toFixed(2)} · {formatDateTime(latestPayment.paid_at, locale)}</p>}
+              </article>
+              <article className="card">
+                <h2>Support</h2>
+                <strong>{formatActiveTicketCount(tickets.length, locale)}</strong>
+                {latestTicket && <p><Link href={`/portal/tickets/${latestTicket.id}`}>{latestTicket.subject}</Link></p>}
+                {announcements.length > 0 && <p className="field-note">{formatRecentNoticeCount(announcements.length, locale)}</p>}
+              </article>
             </div>
           ) : null}
 
@@ -1081,7 +971,7 @@ export default function PortalDashboardPage() {
                   {latestPayment ? (
                     <div className="dashboard-detail-list">
                       <span>{formatDateTime(latestPayment.paid_at, locale)}</span>
-                      <span>{formatStatus(latestPayment.payment_method)}</span>
+                      <span>{paymentMethodLabel(latestPayment.payment_method)}</span>
                       {latestPayment.reference ? <span>Ref: {latestPayment.reference}</span> : null}
                     </div>
                   ) : <p className="empty-state">No payment has been recorded yet.</p>}
@@ -1100,7 +990,7 @@ export default function PortalDashboardPage() {
                   {payments.length ? payments.map((payment) => (
                     <div className="portal-payment-row" key={payment.id}>
                       <div><strong>${Number(payment.amount_usd).toFixed(2)}</strong><span>{formatDateTime(payment.paid_at, locale)}</span></div>
-                      <div><span>{formatStatus(payment.payment_method)}</span>{payment.reference ? <code>{payment.reference}</code> : null}</div>
+                      <div><span>{paymentMethodLabel(payment.payment_method)}</span>{payment.reference ? <code>{payment.reference}</code> : null}</div>
                     </div>
                   )) : <p className="empty-state">No payment records yet.</p>}
                 </div>
@@ -1188,28 +1078,9 @@ export default function PortalDashboardPage() {
                   </div>
                 </article>
 
-                <article className="card portal-account-settings-card">
-                  <div className="badge card-badge">Account Controls</div>
-                  <h2>Account Settings</h2>
-                  <p>Manage sensitive account actions from the dedicated settings page, including permanent portal-account deletion.</p>
-                  <div className="section-actions">
-                    <Link href="/portal/account" className="btn btn-primary">Open Account Settings</Link>
-                  </div>
-                  <p className="field-note">Deleting the portal account does not automatically cancel physical internet service or equipment agreements.</p>
-                </article>
               </div>
-
-              <article className="card portal-signout-card">
-                <div>
-                  <div className="badge card-badge">Session</div>
-                  <h2>Signed in as {account.email ?? displayName}</h2>
-                  <p className="page-intro">Finished managing your account? Sign out of this browser session.</p>
-                </div>
-                <button type="button" className="btn btn-secondary" onClick={handleSignOut}>Sign out</button>
-              </article>
             </div>
           ) : null}
-        </div>
       </div>
     </section>
   );

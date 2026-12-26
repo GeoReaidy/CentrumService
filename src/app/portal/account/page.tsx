@@ -7,9 +7,11 @@ import type { User } from "@supabase/supabase-js";
 import { getSupabaseBrowserClient } from "@/lib/supabase-browser";
 import { resolveIsAdmin } from "@/lib/supabase-role";
 import { ConnectedAccountsCard } from "@/components/ConnectedAccountsCard";
+import { NotificationPreferencesCard } from "@/components/NotificationPreferencesCard";
 import { SecurityDevicesCard } from "@/components/SecurityDevicesCard";
 import { SubscriberLinkCard } from "@/components/SubscriberLinkCard";
 import { CentrumLoadingScreen } from "@/components/CentrumLoading";
+import styles from "./AccountSettings.module.css";
 
 export default function PortalAccountPage() {
   const router = useRouter();
@@ -26,10 +28,7 @@ export default function PortalAccountPage() {
   const [portalModeError, setPortalModeError] = useState("");
 
   useEffect(() => {
-    if (!supabase) {
-      setIsLoading(false);
-      return;
-    }
+    if (!supabase) return;
 
     const client = supabase;
     let mounted = true;
@@ -79,6 +78,16 @@ export default function PortalAccountPage() {
       mounted = false;
     };
   }, [router, supabase]);
+
+  useEffect(() => {
+    if (!account || isLoading) return;
+    const hash = window.location.hash.slice(1);
+    if (!["subscription-link", "connected-accounts", "login-security", "notifications"].includes(hash)) return;
+    const frame = window.requestAnimationFrame(() => {
+      document.getElementById(hash)?.scrollIntoView({ block: "start" });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [account, isLoading]);
 
   async function savePortalMode(nextMode: "simple" | "advanced") {
     if (!supabase || !account || portalModeSaving || nextMode === portalMode) return;
@@ -170,91 +179,87 @@ export default function PortalAccountPage() {
   if (!account) return null;
 
   return (
-    <section className="animate-fade-in">
-      <div className="badge page-badge">Portal Account</div>
-      <h1>Account Settings</h1>
-      <p className="page-intro">Manage your Centrum Portal account.</p>
+    <section className={styles.settings}>
+      <header className={styles.header}>
+        <div>
+          <Link href="/portal/dashboard" className={styles.back}>← Dashboard</Link>
+          <h1>Account settings</h1>
+        </div>
+      </header>
 
-      <div className="section-grid" style={{ marginTop: "1.5rem" }}>
-        <article className="card">
-          <div className="badge card-badge">Account</div>
-          <h2>Sign-in Details</h2>
-          <div className="dashboard-detail-list" style={{ marginTop: "1rem" }}>
-            <span><strong>Email:</strong> {account.email ?? "Not available"}</span>
+      <div className={styles.layout}>
+        <div className={styles.stack}>
+          <div id="subscription-link" className={styles.subscription}>
+            <SubscriberLinkCard userId={account.id} suggestedName={String(account.user_metadata?.full_name ?? "")} />
           </div>
-          <div className="section-actions">
-            <Link href="/portal/dashboard" className="btn btn-secondary">Back to Dashboard</Link>
-            <Link href="/portal/forgot-password" className="btn btn-secondary">Reset Password</Link>
-          </div>
-        </article>
 
-        <SubscriberLinkCard userId={account.id} suggestedName={String(account.user_metadata?.full_name ?? '')} />
-        <ConnectedAccountsCard />
-        <SecurityDevicesCard />
+          <article className={`card ${styles.preference}`}>
+            <h2>Dashboard layout</h2>
 
-        <article className="card portal-mode-settings-card">
-          <div className="badge card-badge">Portal Experience</div>
-          <h2>Choose your dashboard</h2>
-          <p className="page-intro">
-            Simple mode keeps the everyday tools together on one page. Advanced mode restores the full customer workspace menu.
-          </p>
-
-          <div
-            className="portal-mode-picker"
-            role="group"
-            aria-label="Portal experience"
-            style={{ gridTemplateColumns: "1fr" }}
-          >
-            <button
-              type="button"
-              className={`portal-mode-option ${portalMode === "simple" ? "is-selected" : ""}`}
-              style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto", alignItems: "center", width: "100%" }}
-              onClick={() => void savePortalMode("simple")}
-              disabled={portalModeSaving}
+            <div
+              className={styles.modePicker}
+              role="group"
+              aria-label="Portal experience"
             >
-              <span style={{ minWidth: 0 }}>
-                <strong>Simple</strong>
-                <small>Recommended · one-page dashboard with the essentials.</small>
-              </span>
-              <b style={{ whiteSpace: "nowrap" }}>{portalMode === "simple" ? "Selected" : "Use Simple"}</b>
-            </button>
+              <button
+                type="button"
+                className={`portal-mode-option ${portalMode === "simple" ? "is-selected" : ""}`}
+                aria-pressed={portalMode === "simple"}
+                onClick={() => void savePortalMode("simple")}
+                disabled={portalModeSaving}
+              >
+                <span>
+                  <strong>Simple</strong>
+                  <small>Everyday tools in one view.</small>
+                </span>
+                {portalMode === "simple" && <b>Selected</b>}
+              </button>
 
-            <button
-              type="button"
-              className={`portal-mode-option ${portalMode === "advanced" ? "is-selected" : ""}`}
-              style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto", alignItems: "center", width: "100%" }}
-              onClick={() => void savePortalMode("advanced")}
-              disabled={portalModeSaving}
-            >
-              <span style={{ minWidth: 0 }}>
-                <strong>Advanced</strong>
-                <small>Shows the full Service, Billing, Support and Account workspaces.</small>
-              </span>
-              <b style={{ whiteSpace: "nowrap" }}>{portalMode === "advanced" ? "Selected" : "Use Advanced"}</b>
-            </button>
-          </div>
+              <button
+                type="button"
+                className={`portal-mode-option ${portalMode === "advanced" ? "is-selected" : ""}`}
+                aria-pressed={portalMode === "advanced"}
+                onClick={() => void savePortalMode("advanced")}
+                disabled={portalModeSaving}
+              >
+                <span>
+                  <strong>Advanced</strong>
+                  <small>Separate service, billing, and support views.</small>
+                </span>
+                {portalMode === "advanced" && <b>Selected</b>}
+              </button>
+            </div>
 
-          {portalModeSaving ? <p className="field-note">Saving your preference...</p> : null}
-          {portalModeError ? <p className="form-alert form-alert-error">{portalModeError}</p> : null}
-          {portalModeMessage ? <p className="form-alert form-alert-success">{portalModeMessage}</p> : null}
-        </article>
+            {portalModeSaving ? <p className="field-note">Saving your preference...</p> : null}
+            {portalModeError ? <p className="form-alert form-alert-error">{portalModeError}</p> : null}
+            {portalModeMessage ? <p className="form-alert form-alert-success">{portalModeMessage}</p> : null}
+          </article>
+          <NotificationPreferencesCard userId={account.id} />
+        </div>
 
-        <article
-          className="card"
-          style={{ borderColor: "rgba(255, 96, 127, 0.5)" }}
-        >
-          <div className="badge card-badge">Danger Zone</div>
-          <h2>Delete Portal Account</h2>
+        <div className={`${styles.stack} ${styles.security}`}>
+          <article className={`card ${styles.signIn}`}>
+            <h2>Sign-in details</h2>
+            <dl className={styles.identity}><dt>Email</dt><dd>{account.email ?? "Not available"}</dd></dl>
+            <Link href="/portal/forgot-password" className="btn btn-secondary btn-compact">Reset password</Link>
+          </article>
+          <ConnectedAccountsCard />
+          <SecurityDevicesCard />
+        </div>
+      </div>
+
+        <details className={`card ${styles.deleteAccount}`}>
+          <summary>Delete portal account</summary>
           <p className="page-intro">
             This permanently removes your Centrum Portal login and the customer data linked to this portal account.
             It cannot be undone.
           </p>
-          <p className="form-alert form-alert-error" style={{ marginTop: "1rem" }}>
+          <p className="form-alert form-alert-error">
             Deleting the portal account does not automatically cancel an internet subscription or equipment agreement.
             Contact Centrum separately if you also want the physical service cancelled.
           </p>
 
-          <form className="form-grid" onSubmit={deleteAccount} style={{ marginTop: "1rem" }}>
+          <form className="form-grid" onSubmit={deleteAccount}>
             <label>
               Current password
               <input
@@ -291,8 +296,7 @@ export default function PortalAccountPage() {
               {isDeleting ? "Deleting Account..." : "Permanently Delete My Account"}
             </button>
           </form>
-        </article>
-      </div>
+        </details>
     </section>
   );
 }

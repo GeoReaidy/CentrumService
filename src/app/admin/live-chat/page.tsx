@@ -146,7 +146,6 @@ export default function AdminLiveChatPage() {
         </div>
         <div className="section-actions" style={{ marginTop: 0 }}>
           <Link href={staffRole === "manager" ? "/manager" : "/admin"} className="btn btn-secondary">{staffRole === "manager" ? "Manager Dashboard" : "Admin Dashboard"}</Link>
-          <Link href={staffRole === "manager" ? "/manager" : "/admin/operations"} className="btn btn-secondary">Customer Operations</Link>
         </div>
       </div>
 

@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import { AdminSectionSwitch } from "@/components/AdminSectionSwitch";
+import styles from "./AdminWorkspace.module.css";
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import type { User } from "@supabase/supabase-js";
 import { useRouter } from "next/navigation";
@@ -148,6 +150,9 @@ const PAGE_SIZE = 10;
 const contactStatuses = ["new", "in_progress", "resolved", "spam"] as const;
 
 type AdminWorkspace = "overview" | "customers" | "network" | "support" | "catalog";
+const workspaces: [AdminWorkspace, string][] = [["overview", "Overview"], ["customers", "Customers"], ["network", "Network"], ["support", "Support"], ["catalog", "Plans"]];
+const networkSections = [{ id: "nodes", label: "Nodes" }, { id: "agents", label: "Monitor agents" }, { id: "coverage", label: "Coverage" }] as const;
+const supportSections = [{ id: "tickets", label: "Tickets" }, { id: "messages", label: "Contact messages" }] as const;
 
 export default function AdminPage() {
   const router = useRouter();
@@ -178,6 +183,7 @@ export default function AdminPage() {
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [newNodeName, setNewNodeName] = useState("");
   const [newNodeIp, setNewNodeIp] = useState("");
+  const [expandedNodeId, setExpandedNodeId] = useState<string | null>(null);
   const [savingNodeId, setSavingNodeId] = useState<string | null>(null);
   const [nodeMessage, setNodeMessage] = useState("");
   const [nodeError, setNodeError] = useState("");
@@ -218,6 +224,9 @@ export default function AdminPage() {
   const [ticketSort, setTicketSort] = useState("newest");
   const [ticketError, setTicketError] = useState("");
   const [activeWorkspace, setActiveWorkspace] = useState<AdminWorkspace>("overview");
+  const [networkSection, setNetworkSection] = useState<"nodes" | "agents" | "coverage">("nodes");
+  const [supportSection, setSupportSection] = useState<"tickets" | "messages">("tickets");
+  const [planEditorOpen, setPlanEditorOpen] = useState(false);
 
   const fetchMonitoringSettings = useCallback(async () => {
     if (!supabase) return;
@@ -391,6 +400,14 @@ export default function AdminPage() {
     [nodes, globalMaintenance, monitorHeartbeat],
   );
 
+  const customerCountByNode = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const user of users) {
+      if (user.node_id) counts.set(user.node_id, (counts.get(user.node_id) ?? 0) + 1);
+    }
+    return counts;
+  }, [users]);
+
   const visibleNodes = useMemo(() => {
     const query = nodeSearch.trim().toLowerCase();
     return [...nodes].filter((node) => {
@@ -402,13 +419,13 @@ export default function AdminPage() {
       if (nodeSort === "status") return String(a.probe_status).localeCompare(String(b.probe_status)) || a.name.localeCompare(b.name);
       if (nodeSort === "last_seen") return new Date(b.last_seen_at ?? 0).getTime() - new Date(a.last_seen_at ?? 0).getTime();
       if (nodeSort === "customers") {
-        const aCount = users.filter((user) => user.node_id === a.id).length;
-        const bCount = users.filter((user) => user.node_id === b.id).length;
+        const aCount = customerCountByNode.get(a.id) ?? 0;
+        const bCount = customerCountByNode.get(b.id) ?? 0;
         return bCount - aCount || a.name.localeCompare(b.name);
       }
       return a.name.localeCompare(b.name);
     });
-  }, [nodes, nodeSearch, nodeStatusFilter, nodeSort, users]);
+  }, [nodes, nodeSearch, nodeStatusFilter, nodeSort, customerCountByNode]);
 
   const visibleCoverageRegions = useMemo(() => {
     const query = coverageSearch.trim().toLowerCase();
@@ -513,10 +530,21 @@ export default function AdminPage() {
 
   const activeCustomerCount = users.filter((user) => user.service_status === "active").length;
   const activePlanCount = plans.filter((plan) => plan.is_active).length;
-  const activeCoverageCount = coverageRegions.filter((region) => region.is_active).length;
-  const openTicketCount = tickets.filter((ticket) => ticket.status !== "resolved").length;
+  const openTickets = tickets.filter((ticket) => ticket.status !== "resolved");
+  const offlineNodes = nodes.filter((node) =>
+    node.monitor_enabled && !node.maintenance_mode && node.probe_status === "down" && heartbeatIsFresh(node.last_checked_at),
+  );
+  const today = new Date();
+  const renewalWindow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 7);
+  const dateKey = (date: Date) => [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+    .map((part) => String(part).padStart(2, "0")).join("-");
+  const todayKey = dateKey(today);
+  const renewalWindowKey = dateKey(renewalWindow);
+  const renewals = users
+    .filter((user) => user.service_status === "active" && user.renewal_date && user.renewal_date <= renewalWindowKey)
+    .sort((a, b) => (a.renewal_date ?? "").localeCompare(b.renewal_date ?? ""));
+  const overdueCount = renewals.filter((user) => (user.renewal_date ?? "") < todayKey).length;
   const newMessageCount = contactInquiries.filter((item) => item.status === "new").length;
-  const supportAttentionCount = openTicketCount + newMessageCount;
 
   const activeWorkspaceError =
     activeWorkspace === "customers" ? userError
@@ -881,6 +909,10 @@ export default function AdminPage() {
   }
 
   function startEditingPlan(plan: DbPlan) {
+    setPlanEditorOpen(true);
+    window.requestAnimationFrame(() => {
+      document.getElementById("admin-plan-editor")?.scrollIntoView({ block: "nearest" });
+    });
     setEditingPlanId(plan.id);
     setPlanForm({
       name: plan.name,
@@ -899,6 +931,7 @@ export default function AdminPage() {
   }
 
   function resetPlanForm() {
+    setPlanEditorOpen(false);
     setEditingPlanId(null);
     setPlanForm(emptyPlanForm);
   }
@@ -996,9 +1029,7 @@ export default function AdminPage() {
     <section className="animate-fade-in admin-page">
       <div className="admin-header admin-console-header">
         <div>
-          <div className="badge badge-pulse page-badge">Privileged Access · Admin</div>
-          <h1>Centrum Admin Console</h1>
-          <p className="page-intro">Choose a workspace instead of scrolling through the entire operations center at once.</p>
+          <h1>Centrum Admin</h1>
         </div>
         <div className="admin-header-utilities">
           <button type="button" className="btn btn-danger" onClick={() => void signOutAdmin()} disabled={isSigningOut}>
@@ -1007,93 +1038,23 @@ export default function AdminPage() {
         </div>
       </div>
 
-      <div className="mobile-console-navigation" aria-label="Admin mobile navigation">
-        <label className="mobile-console-workspace">
-          <span>Workspace</span>
-          <select
-            value={activeWorkspace}
-            onChange={(event) => openWorkspace(event.target.value as AdminWorkspace)}
-            aria-label="Choose admin workspace"
-          >
-            <option value="overview">Overview</option>
-            <option value="customers">Customers ({users.length})</option>
-            <option value="network">Network ({networkSummary.downCount} down)</option>
-            <option value="support">Support ({supportAttentionCount})</option>
-            <option value="catalog">Service Catalog ({activePlanCount})</option>
-          </select>
-        </label>
-
-        <details className="mobile-console-tools">
-          <summary>Tools</summary>
-          <div className="mobile-console-tools-menu">
-            <Link href="/admin/live-chat" className="mobile-console-tool-link"><strong>Live Chat Inbox</strong><small>Customer conversations</small></Link>
-            <Link href="/admin/operations" className="mobile-console-tool-link"><strong>Customer Operations</strong><small>Payments & service requests</small></Link>
-            <Link href="/admin/subscriber-links" className="mobile-console-tool-link"><strong>Subscriber Links</strong><small>Verify portal requests</small></Link>
-            <Link href="/admin/revenue" className="mobile-console-tool-link"><strong>Revenue & Collections</strong><small>Paid, unpaid & analytics</small></Link>
-            <Link href="/admin/roles" className="mobile-console-tool-link"><strong>Staff & Roles</strong><small>Managers & administrators</small></Link>
-            <Link href="/admin/account" className="mobile-console-tool-link"><strong>Account Settings</strong><small>Password & admin session</small></Link>
-            <button type="button" className="mobile-console-tool-link mobile-console-signout" onClick={() => void signOutAdmin()} disabled={isSigningOut}>
-              <strong>{isSigningOut ? "Signing Out..." : "Sign Out"}</strong><small>End this admin session</small>
-            </button>
+      <div className={styles.shell}>
+        <nav className={styles.rail} aria-label="Admin navigation">
+          <div className={styles.navGroup}>
+            {workspaces.map(([id, label]) => <button key={id} type="button" aria-pressed={activeWorkspace === id} onClick={() => openWorkspace(id)}>{label}</button>)}
           </div>
-        </details>
-      </div>
-
-      <div className="admin-console-shell">
-        <aside className="admin-console-sidebar" aria-label="Admin workspaces">
-          <div className="admin-sidebar-section">
-            <span className="admin-sidebar-eyebrow">Workspace</span>
-            <nav className="admin-submenu" aria-label="Admin dashboard sections">
-              <button type="button" className={`admin-submenu-item ${activeWorkspace === "overview" ? "is-active" : ""}`} onClick={() => openWorkspace("overview")} aria-pressed={activeWorkspace === "overview"}>
-                <span><strong>Overview</strong><small>At a glance</small></span>
-              </button>
-              <button type="button" className={`admin-submenu-item ${activeWorkspace === "customers" ? "is-active" : ""}`} onClick={() => openWorkspace("customers")} aria-pressed={activeWorkspace === "customers"}>
-                <span><strong>Customers</strong><small>Subscribers & renewals</small></span>
-                <b>{users.length}</b>
-              </button>
-              <button type="button" className={`admin-submenu-item ${activeWorkspace === "network" ? "is-active" : ""}`} onClick={() => openWorkspace("network")} aria-pressed={activeWorkspace === "network"}>
-                <span><strong>Network</strong><small>Status, nodes & coverage</small></span>
-                <b>{networkSummary.downCount}</b>
-              </button>
-              <button type="button" className={`admin-submenu-item ${activeWorkspace === "support" ? "is-active" : ""}`} onClick={() => openWorkspace("support")} aria-pressed={activeWorkspace === "support"}>
-                <span><strong>Support</strong><small>Messages & tickets</small></span>
-                <b>{supportAttentionCount}</b>
-              </button>
-              <button type="button" className={`admin-submenu-item ${activeWorkspace === "catalog" ? "is-active" : ""}`} onClick={() => openWorkspace("catalog")} aria-pressed={activeWorkspace === "catalog"}>
-                <span><strong>Service Catalog</strong><small>Internet plans</small></span>
-                <b>{activePlanCount}</b>
-              </button>
-            </nav>
+          <div className={styles.navGroup}>
+            <Link href="/admin/revenue">Accounting</Link>
+            <Link href="/admin/operations">Operations</Link>
           </div>
-
-          <div className="admin-sidebar-section admin-sidebar-tools">
-            <span className="admin-sidebar-eyebrow">Tools</span>
-            <Link href="/admin/live-chat" className="admin-tool-link">
-              <span><strong>Live Chat Inbox</strong><small>Open support conversations</small></span>
-              <span aria-hidden="true">→</span>
-            </Link>
-            <Link href="/admin/operations" className="admin-tool-link">
-              <span><strong>Customer Operations</strong><small>Payments & service requests</small></span>
-              <span aria-hidden="true">→</span>
-            </Link>
-            <Link href="/admin/revenue" className="admin-tool-link">
-              <span><strong>Revenue & Collections</strong><small>Paid, unpaid & analytics</small></span>
-              <span aria-hidden="true">→</span>
-            </Link>
-            <Link href="/admin/roles" className="admin-tool-link">
-              <span><strong>Staff & Roles</strong><small>Managers & administrators</small></span>
-              <span aria-hidden="true">→</span>
-            </Link>
-            <Link href="/admin/account" className="admin-tool-link">
-              <span><strong>Account Settings</strong><small>Password & admin session</small></span>
-              <span aria-hidden="true">→</span>
-            </Link>
-            <Link href="/admin/subscriber-links" className="admin-tool-link">
-              <span><strong>Subscriber Links</strong><small>Verify portal requests</small></span>
-              <span aria-hidden="true">→</span>
-            </Link>
-          </div>
-        </aside>
+          <details className={styles.navDetails}>
+            <summary>Administration</summary>
+            <div className={styles.navGroup}>
+              <Link href="/admin/roles">Staff &amp; roles</Link>
+              <Link href="/admin/account">Account settings</Link>
+            </div>
+          </details>
+        </nav>
 
         <div className="admin-console-content">
           {activeWorkspaceError ? (
@@ -1108,75 +1069,71 @@ export default function AdminPage() {
           ) : null}
 
           {activeWorkspace === "overview" ? (
-            <div className="admin-overview">
+            <div className={styles.overview}>
               <div className="admin-workspace-heading">
-                <div>
-                  <div className="badge card-badge">Command Center</div>
-                  <h2>Overview</h2>
-                  <p className="page-intro">The important numbers first. Open a workspace when you need to make changes.</p>
-                </div>
-                <span className={`status-pill status-${statusSlug(networkSummary.label)}`}>{networkSummary.label}</span>
+                <h2>Operations overview</h2>
+                <span className={"status-pill status-" + statusSlug(networkSummary.label)}>{networkSummary.label}</span>
               </div>
+              <section className={styles.briefing} aria-label="Needs attention">
+                <article className="card">
+                  <div className={styles.queueHeading}><h3>Network</h3><span>{networkSummary.upCount} / {networkSummary.monitoredCount} online</span></div>
+                  <p className="field-note">Last monitor heartbeat: {formatRelativeTime(monitorHeartbeat)}</p>
+                  {offlineNodes.length ? (
+                    <ul className={styles.queue}>
+                      {offlineNodes.slice(0, 3).map((node) => <li key={node.id}><strong>{node.name}</strong><span>Offline</span></li>)}
+                    </ul>
+                  ) : <p className="field-note">{nodeError ? "Node status unavailable." : "No confirmed offline nodes."}</p>}
+                  {offlineNodes.length > 0 && <button type="button" className="btn btn-secondary btn-compact" onClick={() => {
+                    setNodeSearch("");
+                    setNodeStatusFilter("down");
+                    setNetworkSection("nodes");
+                    openWorkspace("network");
+                  }}>View {offlineNodes.length} offline {offlineNodes.length === 1 ? "node" : "nodes"}</button>}
+                </article>
 
-              <div className="admin-overview-grid">
-                <button type="button" className="admin-overview-card" onClick={() => openWorkspace("customers")}>
-                  <span className="admin-overview-label">Customers</span>
-                  <strong>{users.length}</strong>
-                  <small>{activeCustomerCount} active service account{activeCustomerCount === 1 ? "" : "s"}</small>
-                  <span className="admin-overview-action">Manage customers →</span>
-                </button>
+                <article className="card">
+                  <div className={styles.queueHeading}><h3>Renewals</h3><span>{renewals.length - overdueCount} in the next 7 days</span></div>
+                  {overdueCount > 0 && <p className="field-note">{overdueCount} overdue</p>}
+                  {renewals.length ? (
+                    <ul className={styles.queue}>
+                      {renewals.slice(0, 4).map((user) => <li key={user.id}><strong>{user.full_name || "Unnamed customer"}</strong><time dateTime={user.renewal_date ?? undefined}>{user.renewal_date}</time></li>)}
+                    </ul>
+                  ) : <p className="field-note">{userError ? "Renewal dates unavailable." : "No active customers due for renewal this week."}</p>}
+                  <Link href="/admin/revenue#collections" className="btn btn-secondary btn-compact">Review collections</Link>
+                </article>
 
-                <button type="button" className="admin-overview-card" onClick={() => openWorkspace("network")}>
-                  <span className="admin-overview-label">Network</span>
-                  <strong>{networkSummary.upCount}/{networkSummary.monitoredCount}</strong>
-                  <small>{networkSummary.downCount ? `${networkSummary.downCount} monitored node${networkSummary.downCount === 1 ? "" : "s"} down` : "All monitored nodes responding"}</small>
-                  <span className="admin-overview-action">Open network controls →</span>
-                </button>
+                <article className="card">
+                  <div className={styles.queueHeading}><h3>Support</h3><span>{openTickets.length} open in recent tickets</span></div>
+                  {openTickets.length ? (
+                    <ul className={styles.queue}>
+                      {openTickets.slice(0, 3).map((ticket) => <li key={ticket.id}><Link href={`/portal/tickets/${ticket.id}`}>{ticket.subject}</Link><span>#{ticket.id}</span></li>)}
+                    </ul>
+                  ) : <p className="field-note">{ticketError ? "Tickets unavailable." : "No recent open tickets."}</p>}
+                  {newMessageCount > 0 && <button type="button" className="btn btn-secondary btn-compact" onClick={() => {
+                    setContactSearch("");
+                    setContactStatusFilter("new");
+                    setSupportSection("messages");
+                    openWorkspace("support");
+                  }}>{newMessageCount} new contact {newMessageCount === 1 ? "message" : "messages"}</button>}
+                </article>
+              </section>
 
-                <button type="button" className="admin-overview-card" onClick={() => openWorkspace("support")}>
-                  <span className="admin-overview-label">Support</span>
-                  <strong>{supportAttentionCount}</strong>
-                  <small>{openTicketCount} unresolved ticket{openTicketCount === 1 ? "" : "s"} · {newMessageCount} new message{newMessageCount === 1 ? "" : "s"}</small>
-                  <span className="admin-overview-action">Open support inboxes →</span>
-                </button>
-
-                <button type="button" className="admin-overview-card" onClick={() => openWorkspace("catalog")}>
-                  <span className="admin-overview-label">Plans</span>
-                  <strong>{activePlanCount}</strong>
-                  <small>{plans.length} total plan{plans.length === 1 ? "" : "s"} saved</small>
-                  <span className="admin-overview-action">Manage service catalog →</span>
-                </button>
-
-                <button type="button" className="admin-overview-card" onClick={() => openWorkspace("network")}>
-                  <span className="admin-overview-label">Coverage</span>
-                  <strong>{activeCoverageCount}</strong>
-                  <small>{coverageRegions.length} saved region{coverageRegions.length === 1 ? "" : "s"}</small>
-                  <span className="admin-overview-action">Manage coverage →</span>
-                </button>
-
-                <div className="admin-overview-card admin-overview-card-static">
-                  <span className="admin-overview-label">Monitor heartbeat</span>
-                  <strong className="admin-overview-time">{formatRelativeTime(monitorHeartbeat)}</strong>
-                  <small>{globalMaintenance ? "Global maintenance mode is active" : "Automatic monitoring enabled"}</small>
-                  <span className="admin-overview-action">Live network status</span>
-                </div>
-              </div>
-
+              <dl className={styles.metrics}>
+                <div><dt>Active customers</dt><dd>{activeCustomerCount}<small>of {users.length} loaded accounts</small></dd></div>
+                <div><dt>Active plans</dt><dd>{activePlanCount}<small>of {plans.length} plans</small></dd></div>
+              </dl>
             </div>
           ) : null}
 
           {activeWorkspace === "network" ? (<>
       <div className="admin-workspace-heading admin-network-heading">
         <div>
-          <div className="badge card-badge">Network Operations</div>
           <h2>Network</h2>
-          <p className="page-intro">Monitor the network, manage service nodes, and control public coverage without squeezing everything into one row.</p>
         </div>
       </div>
 
       <article className="card admin-network-status-strip">
         <div className="admin-network-status-summary">
-          <div className="badge card-badge">Automatic Monitoring</div>
           <div className="network-status-display admin-network-status-display">
             <span className={`network-dot status-dot-${statusSlug(networkSummary.label)}`} />
             <div>
@@ -1211,14 +1168,13 @@ export default function AdminPage() {
         </div>
       </article>
 
-      <MonitorAgentsPanel nodes={nodes} />
-
-      <article className="card admin-network-nodes-card">
+      <AdminSectionSwitch label="Network sections" sections={networkSections} selected={networkSection} onSelect={setNetworkSection} />
+      {networkSection === "agents" && <MonitorAgentsPanel nodes={nodes} />}
+      {networkSection === "nodes" && <article className="card admin-network-nodes-card">
         <div className="section-heading-row admin-network-nodes-heading">
           <div>
-            <div className="badge card-badge">Infrastructure</div>
             <h2>Service Nodes</h2>
-            <p className="page-intro">Add service nodes as simple monitoring targets. Which routers can watch each node is configured separately in Monitoring Agents above.</p>
+            <p className="page-intro">Manage devices watched by monitoring agents.</p>
           </div>
           <span className="status-pill status-active">{nodes.length} saved · {networkSummary.monitoredCount} monitored</span>
         </div>
@@ -1229,7 +1185,6 @@ export default function AdminPage() {
             <input value={newNodeIp} onChange={(event) => setNewNodeIp(event.target.value)} placeholder="Monitoring IP, e.g. 10.0.1.1" required />
             <button type="submit" className="btn btn-primary">Add Node</button>
           </form>
-          <p className="field-note">Nodes saved here are only monitoring targets. Assign them to every Monitoring Agent that can reach them; a node may be watched by multiple agents for redundancy.</p>
 
           <div className="list-toolbar list-toolbar-three node-filter-toolbar admin-network-node-filter">
             <input className="admin-search" value={nodeSearch} onChange={(event) => setNodeSearch(event.target.value)} placeholder="Search node name or IP..." />
@@ -1241,9 +1196,16 @@ export default function AdminPage() {
         {nodeError ? <p className="form-alert form-alert-error">{nodeError}</p> : null}
         {nodeMessage ? <p className="form-alert form-alert-success">{nodeMessage}</p> : null}
 
-        <div className="node-monitor-list admin-network-node-grid fixed-scroll-list">
+        <div className={styles.stationList}>
+          {visibleNodes.length > 0 && (
+            <div className={styles.stationHeader} aria-hidden="true">
+              <span>Station</span><span>Status</span><span>Latency</span><span>Last checked</span><span>Customers</span><span />
+            </div>
+          )}
           {visibleNodes.map((node) => {
-            const customerCount = users.filter((user) => user.node_id === node.id).length;
+            const customerCount = customerCountByNode.get(node.id) ?? 0;
+            const expanded = expandedNodeId === node.id;
+            const actionId = "station-actions-" + node.id;
             const resultFresh = heartbeatIsFresh(node.last_checked_at);
             const physicalLabel = !node.monitor_enabled
               ? "Monitoring Off"
@@ -1258,20 +1220,21 @@ export default function AdminPage() {
                       : "Waiting";
             const physicalClass = !node.monitor_enabled ? "disabled" : !resultFresh ? "unknown" : node.probe_status;
             return (
-              <article className="node-monitor-card" key={node.id}>
-                <div className="node-monitor-heading">
-                  <div>
-                    <strong>{node.name}</strong>
-                    <code>{node.monitor_ip ?? "No monitoring IP"}</code>
-                  </div>
-                  <span className={`node-probe-badge node-probe-${physicalClass}`}>{physicalLabel}</span>
-                </div>
-                <div className="node-monitor-metrics">
-                  <span><strong>{node.latency_ms ?? "—"}</strong>{node.latency_ms === null ? " latency" : " ms"}</span>
-                  <span><strong>{formatRelativeTime(node.last_checked_at)}</strong> last checked</span>
-                  <span><strong>{formatRelativeTime(node.last_seen_at)}</strong> last seen</span>
-                  <span><strong>{customerCount}</strong> customer{customerCount === 1 ? "" : "s"}</span>
-                </div>
+              <div className={styles.station} key={node.id}>
+                <button className={styles.stationRow} type="button" aria-expanded={expanded} aria-controls={actionId}
+                  onClick={() => setExpandedNodeId(expanded ? null : node.id)}>
+                  <span className={styles.stationName}><strong>{node.name}</strong><code>{node.monitor_ip ?? "No monitoring IP"}</code></span>
+                  <span className={styles.stationState}>
+                    <span className={"node-probe-badge node-probe-" + physicalClass}>{physicalLabel}</span>
+                    {node.maintenance_mode && <small>Maintenance</small>}
+                  </span>
+                  <span className={styles.stationValue}><span className={styles.stationCaption}>Latency</span>{node.latency_ms === null ? "—" : node.latency_ms + " ms"}</span>
+                  <span className={styles.stationValue}><span className={styles.stationCaption}>Last checked</span>{formatRelativeTime(node.last_checked_at)}</span>
+                  <span className={styles.stationValue}><span className={styles.stationCaption}>Customers</span>{customerCount}</span>
+                  <span className={styles.stationToggle} aria-hidden="true">{expanded ? "−" : "+"}</span>
+                </button>
+                <div id={actionId} hidden={!expanded} className={styles.stationActions}>
+                  <p className="field-note">Last seen {formatRelativeTime(node.last_seen_at)}</p>
                 {node.maintenance_mode ? (
                   <p className="node-maintenance-note"><strong>Maintenance active.</strong> {node.maintenance_message || "Customers on this node are being told that maintenance is in progress."}</p>
                 ) : null}
@@ -1285,23 +1248,25 @@ export default function AdminPage() {
                   <button type="button" className="btn btn-secondary btn-compact" disabled={savingNodeId === node.id} onClick={() => void editNode(node)}>Edit</button>
                   <button type="button" className="btn btn-danger btn-compact" disabled={savingNodeId === node.id} onClick={() => void deleteNode(node)}>Delete</button>
                 </div>
-              </article>
+                </div>
+              </div>
             );
           })}
           {!visibleNodes.length ? <span className="empty-state admin-network-node-empty">No nodes match the current search or filters.</span> : null}
         </div>
-      </article>
+      </article>}
 
-      <article className="card admin-section">
+      {networkSection === "coverage" && <article className="card admin-section">
         <div className="section-heading-row">
           <div>
-            <div className="badge card-badge">Coverage Control</div>
             <h2>Coverage Regions</h2>
             <p className="page-intro">Control exactly which regions appear on the public homepage and Coverage page. Hidden regions stay saved here but disappear from the public site.</p>
           </div>
           <span className="status-pill status-active">{coverageRegions.filter((region) => region.is_active).length} active</span>
         </div>
 
+        <details className={styles.editor}>
+          <summary>Add coverage region</summary>
         <form className="form-grid" onSubmit={addCoverageRegion}>
           <div className="badge card-badge">English · required</div>
           <div className="form-two-col">
@@ -1318,6 +1283,8 @@ export default function AdminPage() {
           <p className="field-note">Leave translations blank to show the English content automatically.</p>
           <div className="section-actions"><button type="submit" className="btn btn-primary">Add Coverage Region</button></div>
         </form>
+
+        </details>
 
         {coverageError ? <p className="form-alert form-alert-error">{coverageError}</p> : null}
         {coverageMessage ? <p className="form-alert form-alert-success">{coverageMessage}</p> : null}
@@ -1371,15 +1338,22 @@ export default function AdminPage() {
           ))}
           {!visibleCoverageRegions.length ? <p className="empty-state">No coverage regions match the current search or filters.</p> : null}
         </div>
-      </article>
+      </article>}
 
           </>) : null}
 
-          {activeWorkspace === "support" ? (
+          {activeWorkspace === "support" && <>
+            <div className="admin-workspace-heading">
+              <h2>Support</h2>
+              <Link href="/admin/live-chat" className="btn btn-secondary btn-compact">Live chat inbox</Link>
+            </div>
+            <AdminSectionSwitch label="Support inboxes" sections={supportSections} selected={supportSection} onSelect={setSupportSection} />
+          </>}
+
+          {activeWorkspace === "support" && supportSection === "messages" ? (
       <article className="card admin-section">
         <div className="section-heading-row">
           <div>
-            <div className="badge card-badge">Contact Inbox</div>
             <h2>Contact Us Messages</h2>
             <p className="page-intro">Messages sent from the public Contact Us form appear here. Review them, change their status, or reply by email.</p>
           </div>
@@ -1444,10 +1418,9 @@ export default function AdminPage() {
       <article className="card admin-section">
         <div className="section-heading-row">
           <div>
-            <div className="badge card-badge">Subscriber Management</div>
             <h2>Customers</h2>
-            <p className="page-intro">Ten customers are shown at a time. Search or filter by service status, plan, and node.</p>
           </div>
+          <Link href="/admin/subscriber-links" className="btn btn-secondary btn-compact">Subscriber linking</Link>
         </div>
 
         <div className="admin-filter-grid">
@@ -1496,10 +1469,8 @@ export default function AdminPage() {
                   </div>
                   <div className="customer-details">
                     <span>{user.phone || "No phone"}</span>
-                    <span>{user.address || "No address"}</span>
                     <span>{selectedNode?.name || "No node"}</span>
                     <span>{selectedPlan?.name || "No plan"}</span>
-                    <span>{savedCustomerLocation ? "Location saved" : "No saved location"}</span>
                     <span className={`status-pill status-${user.service_status}`}>{user.service_status.replaceAll("_", " ")}</span>
                   </div>
                   <button type="button" className="btn btn-secondary btn-compact" onClick={() => setSelectedUserId(isEditing ? null : user.id)}>
@@ -1508,7 +1479,9 @@ export default function AdminPage() {
                 </div>
 
                 {isEditing ? (
-                  <div className="customer-editor">
+                  <div className={styles.customerEditor}>
+                    <fieldset>
+                    <legend>Contact details</legend>
                     <label>Full name<input value={draft.full_name} onChange={(event) => updateDraft(user, { full_name: event.target.value })} placeholder="Customer name" /></label>
                     <label>Phone<input value={draft.phone} onChange={(event) => updateDraft(user, { phone: event.target.value })} placeholder="+961 ..." /></label>
                     <label>Address<input value={draft.address} onChange={(event) => updateDraft(user, { address: event.target.value })} placeholder="Street, village, building..." /></label>
@@ -1522,6 +1495,9 @@ export default function AdminPage() {
                         </>
                       ) : <span className="field-note">This customer has not saved a service location yet.</span>}
                     </div>
+                    </fieldset>
+                    <fieldset>
+                    <legend>Service</legend>
                     <label>Service node
                       <select value={draft.node_id} onChange={(event) => updateDraft(user, { node_id: event.target.value })}>
                         <option value="">No node assigned</option>
@@ -1544,6 +1520,9 @@ export default function AdminPage() {
                         <option value="maintenance">Maintenance</option>
                       </select>
                     </label>
+                    </fieldset>
+                    <fieldset>
+                    <legend>Renewal</legend>
                     <label>Activation date<input type="date" value={draft.activation_date} onChange={(event) => updateDraft(user, { activation_date: event.target.value })} /></label>
                     <label>Next renewal<input type="date" value={draft.renewal_date} onChange={(event) => updateDraft(user, { renewal_date: event.target.value })} /></label>
                     <label>Renewal behavior
@@ -1579,6 +1558,7 @@ export default function AdminPage() {
                         </label>
                       </>
                     ) : null}
+                    </fieldset>
                     <div className="customer-editor-actions">
                       <button type="button" className="btn btn-primary" onClick={() => saveUser(user)} disabled={savingUserId === user.id || deletingUserId === user.id}>
                         {savingUserId === user.id ? "Saving..." : "Save Customer"}
@@ -1610,6 +1590,8 @@ export default function AdminPage() {
         <div className="badge card-badge">Service Catalog</div>
         <h2>Internet Plans</h2>
         <p className="page-intro">Create and maintain the plans shown on the public Plans page.</p>
+        <details id="admin-plan-editor" className={styles.editor} open={planEditorOpen} onToggle={(event) => setPlanEditorOpen(event.currentTarget.open)}>
+          <summary>{editingPlanId === null ? "Add a plan" : "Edit plan"}</summary>
         <form className="form-grid admin-plan-form" onSubmit={savePlan}>
           <div className="badge card-badge">English · required</div>
           <label>Plan name<input value={planForm.name} onChange={(event) => setPlanForm({ ...planForm, name: event.target.value })} placeholder="e.g. Centrum 100" required /></label>
@@ -1641,12 +1623,13 @@ export default function AdminPage() {
             <label>Monthly price USD<input type="number" min="0" step="0.01" value={planForm.monthly_price_usd} onChange={(event) => setPlanForm({ ...planForm, monthly_price_usd: event.target.value })} required /></label>
           </div>
           {planError ? <p className="form-alert form-alert-error">{planError}</p> : null}
-          {planMessage ? <p className="form-alert form-alert-success">{planMessage}</p> : null}
           <div className="section-actions">
             <button type="submit" className="btn btn-primary" disabled={isSavingPlan}>{isSavingPlan ? "Saving..." : editingPlanId === null ? "Add Plan" : "Save Changes"}</button>
             {editingPlanId !== null ? <button type="button" className="btn btn-secondary" onClick={resetPlanForm}>Cancel Edit</button> : null}
           </div>
         </form>
+        </details>
+        {planMessage ? <p className="form-alert form-alert-success" role="status">{planMessage}</p> : null}
         <div className="list-toolbar list-toolbar-three">
           <input className="admin-search" value={planSearch} onChange={(event) => setPlanSearch(event.target.value)} placeholder="Search plan name, speed or price..." />
           <select value={planStatusFilter} onChange={(event) => setPlanStatusFilter(event.target.value)}><option value="all">All plans</option><option value="active">Active</option><option value="inactive">Inactive</option></select>
@@ -1678,9 +1661,8 @@ export default function AdminPage() {
 
           ) : null}
 
-          {activeWorkspace === "support" ? (
+          {activeWorkspace === "support" && supportSection === "tickets" ? (
       <article className="card admin-section">
-        <div className="badge card-badge">Incident Management</div>
         <h2>Tickets</h2>
         <div className="list-toolbar list-toolbar-three">
           <input className="admin-search" value={ticketSearch} onChange={(event) => setTicketSearch(event.target.value)} placeholder="Search ticket number or subject..." />

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { User } from "@supabase/supabase-js";
 import { AsyncState } from "@/components/AsyncState";
@@ -9,6 +9,12 @@ import { CentrumLoadingScreen } from "@/components/CentrumLoading";
 import { getSupabaseBrowserClient } from "@/lib/supabase-browser";
 import { resolveIsAdmin } from "@/lib/supabase-role";
 import { toFriendlyErrorMessage } from "@/lib/friendly-error";
+import { paymentMethodLabel } from "@/lib/payment-methods";
+import { PaymentHistory, RecordPayment, type Payment } from "./AccountingPayments";
+import { AdminSectionSwitch } from "@/components/AdminSectionSwitch";
+
+const accountingSections = [{ id: "record", label: "Record payment" }, { id: "revenue", label: "Revenue" }, { id: "history", label: "Payment history" }, { id: "collections", label: "Collections" }] as const;
+type AccountingSection = (typeof accountingSections)[number]["id"];
 
 type PeriodPreset = "daily" | "weekly" | "monthly" | "yearly" | "custom";
 type BucketMode = Exclude<PeriodPreset, "custom">;
@@ -29,16 +35,6 @@ type Plan = {
   monthly_price_usd: number;
 };
 
-type Payment = {
-  id: number;
-  customer_id: string | null;
-  amount_usd: number;
-  paid_at: string;
-  payment_method: string;
-  reference: string | null;
-  notes: string | null;
-};
-
 type ChartPoint = {
   key: string;
   label: string;
@@ -52,12 +48,24 @@ export default function AdminRevenuePage() {
   const supabase = getSupabaseBrowserClient();
   const [account, setAccount] = useState<User | null>(null);
   const [loading, setLoading] = useState(() => Boolean(supabase));
-  const [paymentsLoading, setPaymentsLoading] = useState(false);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [plans, setPlans] = useState<Plan[]>([]);
-  const [periodPayments, setPeriodPayments] = useState<Payment[]>([]);
+  const [periodData, setPeriodData] = useState<{ key: string; rows: Payment[] }>({ key: "", rows: [] });
   const [monthPayments, setMonthPayments] = useState<Payment[]>([]);
   const [error, setError] = useState("");
+  const [referenceError, setReferenceError] = useState("");
+  const [revision, setRevision] = useState(0);
+  const paymentRequest = useRef(0);
+  const [section, setSection] = useState<AccountingSection>("record");
+  useEffect(() => {
+    function readSection() {
+      const selected = accountingSections.find(({ id }) => id === window.location.hash.slice(1));
+      if (selected) setSection(selected.id);
+    }
+    readSection();
+    window.addEventListener("hashchange", readSection);
+    return () => window.removeEventListener("hashchange", readSection);
+  }, []);
   const [preset, setPreset] = useState<PeriodPreset>("monthly");
   const [customStart, setCustomStart] = useState(() => toDateInput(firstDayOfMonth(new Date())));
   const [customEnd, setCustomEnd] = useState(() => toDateInput(new Date()));
@@ -68,6 +76,13 @@ export default function AdminRevenuePage() {
     () => resolvePeriodRange(preset, customStart, customEnd),
     [customEnd, customStart, preset],
   );
+  const periodKey = `${preset}:${periodRange?.start.toISOString()}:${periodRange?.end.toISOString()}:${revision}`;
+  const paymentsLoading = Boolean(periodRange && periodData.key !== periodKey && !error);
+  const periodPayments = useMemo(() => periodData.key === periodKey ? periodData.rows : [], [periodData, periodKey]);
+  const paymentsChanged = () => {
+    paymentRequest.current += 1;
+    setRevision((current) => current + 1);
+  };
 
   const fetchPaymentRange = useCallback(async (start: Date, end: Date) => {
     if (!supabase) return [] as Payment[];
@@ -81,6 +96,7 @@ export default function AdminRevenuePage() {
         .gte("paid_at", start.toISOString())
         .lte("paid_at", end.toISOString())
         .order("paid_at", { ascending: true })
+        .order("id", { ascending: true })
         .range(from, from + pageSize - 1);
 
       if (paymentError) throw paymentError;
@@ -95,56 +111,66 @@ export default function AdminRevenuePage() {
 
   const fetchReferenceData = useCallback(async () => {
     if (!supabase) return;
+    setReferenceError("");
+    async function fetchCustomers() {
+      const rows: Customer[] = [];
+      for (let start = 0; ; start += pageSize) {
+        const { data, error } = await supabase!
+          .from("profiles")
+          .select("id,full_name,phone,plan_id,service_status,renewal_date")
+          .eq("role", "customer")
+          .order("full_name", { ascending: true })
+          .order("id", { ascending: true })
+          .range(start, start + pageSize - 1);
+        if (error) throw error;
+        rows.push(...data);
+        if (data.length < pageSize) return rows;
+      }
+    }
     const [customersResult, plansResult] = await Promise.all([
-      supabase
-        .from("profiles")
-        .select("id,full_name,phone,plan_id,service_status,renewal_date")
-        .eq("role", "customer")
-        .order("full_name", { ascending: true })
-        .limit(5000),
+      fetchCustomers(),
       supabase
         .from("plans")
         .select("id,name,monthly_price_usd")
         .order("monthly_price_usd", { ascending: true }),
     ]);
 
-    const firstError = customersResult.error || plansResult.error;
-    if (firstError) throw firstError;
+    if (plansResult.error) throw plansResult.error;
 
-    setCustomers((customersResult.data as Customer[] | null) ?? []);
+    setCustomers(customersResult);
     setPlans((plansResult.data as Plan[] | null) ?? []);
   }, [supabase]);
 
+  const loadReferences = useCallback(async () => {
+    try {
+      await fetchReferenceData();
+    } catch (cause) {
+      setReferenceError(toFriendlyErrorMessage(cause, "Customer and plan data could not be loaded."));
+    }
+  }, [fetchReferenceData]);
+
   const refreshFinanceData = useCallback(async () => {
-    if (!periodRange || !supabase) return;
-    setPaymentsLoading(true);
+    if (!supabase) return;
+    const request = ++paymentRequest.current;
     setError("");
 
     try {
       const monthStart = firstDayOfMonth(new Date());
       const monthEnd = endOfDay(new Date());
-      const sameRange = periodRange.start.getTime() === monthStart.getTime()
+      const sameRange = periodRange && periodRange.start.getTime() === monthStart.getTime()
         && periodRange.end.getTime() === monthEnd.getTime();
-
-      if (sameRange) {
-        const rows = await fetchPaymentRange(periodRange.start, periodRange.end);
-        setPeriodPayments(rows);
-        setMonthPayments(rows);
-      } else {
-        const [periodRows, currentMonthRows] = await Promise.all([
-          fetchPaymentRange(periodRange.start, periodRange.end),
-          fetchPaymentRange(monthStart, monthEnd),
-        ]);
-        setPeriodPayments(periodRows);
-        setMonthPayments(currentMonthRows);
-      }
+      const currentMonth = fetchPaymentRange(monthStart, monthEnd);
+      const period = sameRange ? currentMonth : periodRange ? fetchPaymentRange(periodRange.start, periodRange.end) : [];
+      const [periodRows, currentMonthRows] = await Promise.all([period, currentMonth]);
+      if (request !== paymentRequest.current) return;
+      setPeriodData({ key: periodKey, rows: periodRows });
+      setMonthPayments(currentMonthRows);
     } catch (cause) {
+      if (request !== paymentRequest.current) return;
       console.error("Revenue dashboard payment load failed", cause);
       setError(toFriendlyErrorMessage(cause, "Revenue data could not be loaded right now."));
-    } finally {
-      setPaymentsLoading(false);
     }
-  }, [fetchPaymentRange, periodRange, supabase]);
+  }, [fetchPaymentRange, periodKey, periodRange, supabase]);
 
   useEffect(() => {
     if (!supabase) return;
@@ -169,25 +195,23 @@ export default function AdminRevenuePage() {
         return;
       }
 
-      try {
-        setAccount(data.user);
-        await fetchReferenceData();
-      } catch (cause) {
-        console.error("Revenue dashboard reference data load failed", cause);
-        setError(toFriendlyErrorMessage(cause, "Revenue data could not be loaded right now."));
-      } finally {
-        if (mounted) setLoading(false);
-      }
+      setAccount(data.user);
+      await loadReferences();
+      if (mounted) setLoading(false);
     }
 
     void boot();
     return () => { mounted = false; };
-  }, [fetchReferenceData, router, supabase]);
+  }, [loadReferences, router, supabase]);
 
   useEffect(() => {
-    if (!account || !periodRange) return;
-    void refreshFinanceData();
-  }, [account, periodRange, refreshFinanceData]);
+    if (!account) return;
+    const timer = window.setTimeout(() => void refreshFinanceData(), 0);
+    return () => {
+      window.clearTimeout(timer);
+      paymentRequest.current += 1;
+    };
+  }, [account, refreshFinanceData]);
 
   const planMap = useMemo(() => new Map(plans.map((plan) => [plan.id, plan])), [plans]);
   const customerMap = useMemo(() => new Map(customers.map((customer) => [customer.id, customer])), [customers]);
@@ -340,7 +364,7 @@ export default function AdminRevenuePage() {
   }
 
   if (loading) {
-    return <CentrumLoadingScreen context="Revenue & Collections" message="Checking staff access and loading customer billing data." />;
+    return <CentrumLoadingScreen context="Accounting" message="Checking staff access and loading customer billing data." />;
   }
 
   if (!supabase) {
@@ -353,19 +377,21 @@ export default function AdminRevenuePage() {
     <section className="animate-fade-in admin-page revenue-page">
       <div className="admin-header revenue-header">
         <div>
-          <div className="badge badge-pulse page-badge">Administrator Finance</div>
-          <h1>Revenue & Collections</h1>
-          <p className="page-intro">Track collected revenue, current-month payment coverage, and exactly which customer accounts still need follow-up.</p>
+          <h1>Accounting</h1>
         </div>
         <div className="section-actions">
-          <Link href="/admin/operations?workspace=payments" className="btn btn-secondary">Payment Entry</Link>
           <Link href="/admin" className="btn btn-secondary">Back to Admin</Link>
         </div>
       </div>
 
-      {error ? <AsyncState kind="error" eyebrow="Finance Data" title="Revenue data needs another try" message={error} onRetry={() => void refreshFinanceData()} retryLabel="Retry Revenue Data" /> : null}
+      <AdminSectionSwitch label="Accounting sections" sections={accountingSections} selected={section} onSelect={setSection} />
+      {error ? <AsyncState kind="error" eyebrow="Finance Data" title="Revenue data needs another try" message={error} onRetry={paymentsChanged} retryLabel="Retry Revenue Data" /> : null}
+      {referenceError ? <AsyncState kind="error" eyebrow="Customer Data" title="Customers and plans are unavailable" message={referenceError} onRetry={() => void loadReferences()} /> : null}
+      <div hidden={section !== "record"}>
+        <RecordPayment supabase={supabase} customers={customers} plans={planMap} onChanged={paymentsChanged} />
+      </div>
 
-      <div className="revenue-summary-grid">
+      {section === "revenue" && <div className="revenue-summary-grid">
         <article className="card revenue-kpi-card">
           <span className="admin-overview-label">This Month Collected</span>
           <strong>${currentMonthRevenue.toFixed(2)}</strong>
@@ -386,22 +412,11 @@ export default function AdminRevenuePage() {
           <strong>{collectionRate.toFixed(0)}%</strong>
           <small>{paidCount} fully paid of {collectionRows.length} billable accounts.</small>
         </article>
-      </div>
+      </div>}
 
-      <article className="card revenue-chart-card">
-        <div className="revenue-section-heading">
-          <div>
-            <div className="badge card-badge">Revenue Timeline</div>
-            <h2>Collected revenue over time</h2>
-            <p className="page-intro">{periodRange ? `${formatDate(periodRange.start)} – ${formatDate(periodRange.end)}` : "Choose a valid period."}</p>
-          </div>
-          <div className="revenue-chart-actions">
-            <button type="button" className="btn btn-secondary btn-compact" onClick={exportPeriodCsv} disabled={!periodPayments.length}>Export Period CSV</button>
-            <span className="status-pill status-active">${periodRevenue.toFixed(2)} collected</span>
-          </div>
-        </div>
-
-        <div className="revenue-period-tabs" role="group" aria-label="Revenue graph period">
+      {(section === "revenue" || section === "history") && <section className="card revenue-chart-card" aria-label="Date range">
+        <strong>Date range</strong>
+        <div className="revenue-period-tabs" role="group" aria-label="Payment date range">
           {(["daily", "weekly", "monthly", "yearly", "custom"] as PeriodPreset[]).map((item) => (
             <button
               type="button"
@@ -422,6 +437,20 @@ export default function AdminRevenuePage() {
           </div>
         ) : null}
 
+      </section>}
+
+      {section === "revenue" && <article id="revenue" className="card revenue-chart-card">
+        <div className="revenue-section-heading">
+          <div>
+            <h2>Collected revenue over time</h2>
+            <p className="page-intro">{periodRange ? `${formatDate(periodRange.start)} – ${formatDate(periodRange.end)}` : "Choose a valid period."}</p>
+          </div>
+          <div className="revenue-chart-actions">
+            <button type="button" className="btn btn-secondary btn-compact" onClick={exportPeriodCsv} disabled={!periodPayments.length}>Export Period CSV</button>
+            <span className="status-pill status-active">${periodRevenue.toFixed(2)} collected</span>
+          </div>
+        </div>
+
         {!periodRange ? (
           <p className="form-alert form-alert-error">Choose a valid custom date range. The end date cannot be before the start date.</p>
         ) : paymentsLoading ? (
@@ -440,18 +469,21 @@ export default function AdminRevenuePage() {
         {methodBreakdown.length ? (
           <div className="revenue-method-grid">
             {methodBreakdown.map((item) => (
-              <div key={item.method}><span>{formatStatus(item.method)}</span><strong>${item.amount.toFixed(2)}</strong></div>
+              <div key={item.method}><span>{paymentMethodLabel(item.method)}</span><strong>${item.amount.toFixed(2)}</strong></div>
             ))}
           </div>
         ) : null}
-      </article>
+      </article>}
 
-      <article className="card collections-card">
+      <div hidden={section !== "history"}>
+      <PaymentHistory supabase={supabase} customers={customerMap} payments={periodPayments} loading={paymentsLoading} unavailable={!!error || !periodRange} onChanged={paymentsChanged} />
+      </div>
+
+      {section === "collections" && <article id="collections" className="card collections-card">
         <div className="revenue-section-heading">
           <div>
-            <div className="badge card-badge">Current Month Collections</div>
             <h2>Who paid and who still owes</h2>
-            <p className="page-intro">Payment status below is based on the customer's assigned monthly plan price versus payments recorded during the current calendar month.</p>
+            <p className="page-intro">Compares this month’s payments with each customer’s monthly plan price.</p>
           </div>
           <button type="button" className="btn btn-secondary btn-compact" onClick={exportCollectionsCsv}>Export Collections CSV</button>
         </div>
@@ -506,7 +538,7 @@ export default function AdminRevenuePage() {
             </tbody>
           </table>
         </div>
-      </article>
+      </article>}
     </section>
   );
 }

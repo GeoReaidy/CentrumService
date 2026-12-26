@@ -1,0 +1,110 @@
+.settings {
+  --account-gap: clamp(0.9rem, 2vw, 1.35rem);
+  display: grid;
+  gap: var(--account-gap);
+  max-width: 65rem;
+  margin-inline: auto;
+  padding-block: 0.85rem 2rem;
+}
+
+.header {
+  padding-block: 0.2rem 0.65rem;
+  border-bottom: 1px solid var(--panel-border);
+}
+
+.header h1 { margin-block: 0.45rem 0; }
+
+.back {
+  color: var(--muted);
+  font-size: 0.875rem;
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.back:hover { color: var(--text); text-decoration: underline; }
+
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  align-items: start;
+  gap: var(--account-gap);
+}
+
+.stack {
+  display: grid;
+  gap: var(--account-gap);
+  min-width: 0;
+}
+
+.settings :global(.card) {
+  min-width: 0;
+  margin: 0;
+  padding: clamp(1rem, 2.4vw, 1.5rem);
+}
+
+.settings :global(.card) h2 {
+  margin: 0 0 0.55rem;
+  font-size: clamp(1.15rem, 1.8vw, 1.4rem);
+}
+
+.settings :global(.btn) {
+  width: fit-content;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
+.settings :global(.form-grid) {
+  margin-block: 0.95rem 0;
+}
+
+.settings :global(.form-grid) :is(input, textarea) {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.subscription,
+.settings :global(article[id]) { scroll-margin-top: 6rem; }
+
+.identity {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0.75rem 0 1rem;
+}
+
+.identity dt { color: var(--muted); font-size: 0.82rem; }
+.identity dd { margin: 0; overflow-wrap: anywhere; }
+.security :global(.card-badge) { display: none; }
+.security :global(.security-list-row) { flex-wrap: wrap; align-items: center; }
+.security :global(.security-list-row) > div { flex: 1 1 12rem; }
+.security :global(.field-note) { margin-top: 0.6rem; }
+
+.modePicker { display: grid; gap: 0.5rem; margin-top: 0.8rem; }
+.modePicker button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  width: 100%;
+  min-width: 0;
+  text-align: start;
+}
+
+.deleteAccount { border-color: rgba(255, 96, 127, 0.38); }
+.deleteAccount summary { cursor: pointer; font-weight: 700; }
+.deleteAccount[open] > summary { margin-bottom: 0.9rem; }
+.deleteAccount :global(.form-grid) { max-width: 27rem; }
+
+.settings ~ :global(.notification-center) :global(.notification-reminder) {
+  bottom: max(4.25rem, env(safe-area-inset-bottom));
+}
+
+@media (max-width: 760px) {
+  .layout { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 480px) {
+  .subscription :global(.form-two-col) { grid-template-columns: minmax(0, 1fr); }
+}

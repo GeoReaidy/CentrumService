@@ -1,0 +1,40 @@
+.switcher {
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  padding: 0.25rem;
+  border: 1px solid var(--panel-border);
+  border-radius: 0.75rem;
+  background: rgba(65, 103, 183, 0.07);
+}
+
+.switcher button {
+  min-height: 2.55rem;
+  padding: 0.4rem 0.85rem;
+  border: 1px solid transparent;
+  border-radius: 0.52rem;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.switcher button:hover {
+  color: var(--text);
+  background: rgba(96, 143, 242, 0.1);
+}
+
+.switcher button[aria-pressed="true"] {
+  color: var(--text);
+  border-color: rgba(98, 148, 255, 0.42);
+  background: rgba(63, 116, 238, 0.22);
+}
+
+@media (max-width: 560px) {
+  .switcher { width: 100%; }
+  .switcher button { flex: 1 1 auto; }
+}

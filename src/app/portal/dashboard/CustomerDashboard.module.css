@@ -1,0 +1,23 @@
+
+.overview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: .85rem;
+}
+
+.overview article { min-width: 0; overflow-wrap: anywhere; }
+.overview article h2 { margin-bottom: .65rem; }
+.overview article p { margin-block: .45rem; }
+.workspace { margin-block-start: .9rem; min-width: 0; }
+
+.disclosure {
+  scroll-margin-block-start: 6rem;
+}
+
+.disclosure summary {
+  font-size: 1rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.disclosure[open] summary { margin-block-end: .6rem; }

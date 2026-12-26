@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import { paymentMethodLabel, paymentMethods, type PaymentMethod } from "@/lib/payment-methods";
+import styles from "../admin/AdminWorkspace.module.css";
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { User } from "@supabase/supabase-js";
@@ -82,9 +84,10 @@ export default function ManagerPage() {
   const [savingRequestId, setSavingRequestId] = useState<number | null>(null);
   const [savingCustomizationId, setSavingCustomizationId] = useState<number | null>(null);
 
+  const [paymentCustomerSearch, setPaymentCustomerSearch] = useState("");
   const [paymentCustomerId, setPaymentCustomerId] = useState("");
   const [paymentAmount, setPaymentAmount] = useState("");
-  const [paymentMethod, setPaymentMethod] = useState("cash");
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cash");
   const [paymentReference, setPaymentReference] = useState("");
   const [paymentNotes, setPaymentNotes] = useState("");
   const [savingPayment, setSavingPayment] = useState(false);
@@ -291,29 +294,30 @@ export default function ManagerPage() {
   if (!supabase) return <section className="manager-page"><AsyncState kind="error" eyebrow="Manager Console" title="Manager services are unavailable" message="Centrum could not connect to the account service." /></section>;
   if (!account) return null;
 
-  const nav: Array<[ManagerWorkspace, string, string, number | null]> = [
-    ["overview", "Overview", "Daily operations", null],
-    ["customers", "Customers", "Subscriber accounts", customers.length],
-    ["support", "Support", "Tickets & live chat", openTicketCount],
-    ["requests", "Service Requests", "Technician & changes", openRequestCount],
-    ["customization", "Recommendations", "Plan matching", pendingCustomizationCount],
-    ["billing", "Billing", "Record payments", payments.length],
-    ["announcements", "Announcements", "Customer notices", publishedAnnouncementCount],
-    ["settings", "Settings", "Notifications & session", null],
+  const primarySections: ReadonlyArray<readonly [ManagerWorkspace, string]> = [
+    ["overview", "Overview"], ["customers", "Customers"], ["billing", "Payments"],
+    ["support", "Support"], ["requests", "Service requests"],
   ];
+  const secondarySections: ReadonlyArray<readonly [ManagerWorkspace, string]> = [
+    ["customization", "Plan recommendations"], ["announcements", "Announcements"], ["settings", "Settings"],
+  ];
+  const renderSections = (sections: typeof primarySections) => sections.map(([id, label]) => (
+    <button key={id} type="button" aria-pressed={workspace === id} onClick={() => setWorkspace(id)}>{label}</button>
+  ));
+  const paymentQuery = paymentCustomerSearch.trim().toLowerCase();
+  const paymentCustomer = customerMap.get(paymentCustomerId);
+  const paymentMatches = paymentQuery
+    ? customers.filter((customer) => [customer.full_name, customer.phone, customer.id].some((value) => value?.toLowerCase().includes(paymentQuery))).slice(0, 8)
+    : [];
 
   return (
     <section className="animate-fade-in manager-page">
       <div className="admin-header admin-console-header manager-console-header">
         <div>
-          <div className="badge badge-pulse page-badge">{role === "admin" ? "Admin Preview · Manager" : "Privileged Access · Manager"}</div>
-          <h1>Centrum Manager Console</h1>
-          <p className="page-intro">Day-to-day customer operations without access to staff roles, monitoring credentials, destructive network controls, backups, or security settings.</p>
+          <h1>Centrum Manager</h1>
         </div>
         <div className="admin-header-utilities">
-          {role === "admin" ? <Link href="/admin" className="btn btn-primary">Admin Console</Link> : null}
-          <Link href="/manager/subscriber-links" className="btn btn-secondary">Subscriber Links</Link>
-          <Link href="/" className="btn btn-secondary">Homepage</Link>
+          {role === "admin" && <Link href="/admin" className="btn btn-secondary">Admin Console</Link>}
           <button type="button" className="btn btn-secondary" onClick={() => void signOut()} disabled={signingOut}>{signingOut ? "Signing Out..." : "Sign Out"}</button>
         </div>
       </div>
@@ -321,67 +325,45 @@ export default function ManagerPage() {
       {error ? <p className="form-alert form-alert-error manager-global-alert">{error}</p> : null}
       {message ? <p className="form-alert form-alert-success manager-global-alert">{message}</p> : null}
 
-      <div className="mobile-console-navigation" aria-label="Manager mobile navigation">
-        <label className="mobile-console-workspace">
-          <span>Workspace</span>
-          <select
-            value={workspace}
-            onChange={(event) => setWorkspace(event.target.value as ManagerWorkspace)}
-            aria-label="Choose manager workspace"
-          >
-            {nav.map(([key, label, , count]) => (
-              <option key={key} value={key}>{count !== null ? `${label} (${count})` : label}</option>
-            ))}
-          </select>
-        </label>
-
-        <details className="mobile-console-tools">
-          <summary>Tools</summary>
-          <div className="mobile-console-tools-menu">
-            <Link href="/manager/live-chat" className="mobile-console-tool-link"><strong>Live Chat Inbox</strong><small>Realtime customer chats</small></Link>
-            <Link href="/manager/subscriber-links" className="mobile-console-tool-link"><strong>Subscriber Links</strong><small>Verify portal requests</small></Link>
-            {role === "admin" ? <Link href="/admin" className="mobile-console-tool-link"><strong>Admin Console</strong><small>Return to full administration</small></Link> : null}
-            <Link href="/" className="mobile-console-tool-link"><strong>Homepage</strong><small>Open the public site</small></Link>
-            <button type="button" className="mobile-console-tool-link mobile-console-signout" onClick={() => void signOut()} disabled={signingOut}>
-              <strong>{signingOut ? "Signing Out..." : "Sign Out"}</strong><small>End this manager session</small>
-            </button>
+      <div className={styles.shell}>
+        <nav className={styles.rail} aria-label="Manager navigation">
+          <div className={styles.navGroup}>{renderSections(primarySections)}</div>
+          <div className={styles.navGroup}>
+            <Link href="/manager/subscriber-links">Subscriber links</Link>
+            {renderSections(secondarySections)}
           </div>
-        </details>
-      </div>
-
-      <div className="admin-console-shell manager-console-shell">
-        <aside className="admin-console-sidebar" aria-label="Manager workspaces">
-          <div className="admin-sidebar-section">
-            <span className="admin-sidebar-eyebrow">Operations</span>
-            <nav className="admin-submenu" aria-label="Manager sections">
-              {nav.map(([key, label, detail, count]) => (
-                <button type="button" key={key} className={`admin-submenu-item ${workspace === key ? "is-active" : ""}`} onClick={() => setWorkspace(key)} aria-pressed={workspace === key}>
-                  <span><strong>{label}</strong><small>{detail}</small></span>{count !== null ? <b>{count}</b> : null}
-                </button>
-              ))}
-            </nav>
-          </div>
-          <div className="admin-sidebar-section admin-sidebar-tools">
-            <span className="admin-sidebar-eyebrow">Quick Tools</span>
-            <Link href="/manager/live-chat" className="admin-tool-link"><span><strong>Live Chat Inbox</strong><small>Realtime customer chats</small></span><span>→</span></Link>
-            <Link href="/manager/subscriber-links" className="admin-tool-link"><span><strong>Subscriber Links</strong><small>Verify portal requests</small></span><span>→</span></Link>
-            <Link href="/portal" className="admin-tool-link"><span><strong>Role Home</strong><small>Reload role routing</small></span><span>→</span></Link>
-          </div>
-        </aside>
+        </nav>
 
         <div className="admin-console-content manager-console-content">
           {workspace === "overview" ? (
             <div className="manager-workspace">
-              <div className="admin-workspace-heading"><div><div className="badge card-badge">Today</div><h2>Operations overview</h2><p className="page-intro">The queues a manager should keep moving.</p></div></div>
-              <div className="admin-overview-grid manager-overview-grid">
-                <button type="button" className="admin-overview-card" onClick={() => setWorkspace("customers")}><span className="admin-overview-label">Customers</span><strong>{customers.length}</strong><small>Customer accounts available to manage.</small><span className="admin-overview-action">Open customers →</span></button>
-                <button type="button" className="admin-overview-card" onClick={() => setWorkspace("support")}><span className="admin-overview-label">Open tickets</span><strong>{openTicketCount}</strong><small>Support tickets still needing attention.</small><span className="admin-overview-action">Open support →</span></button>
-                <button type="button" className="admin-overview-card" onClick={() => setWorkspace("requests")}><span className="admin-overview-label">Service requests</span><strong>{openRequestCount}</strong><small>Visits and service changes still active.</small><span className="admin-overview-action">Review requests →</span></button>
-                <button type="button" className="admin-overview-card" onClick={() => setWorkspace("customization")}><span className="admin-overview-label">Recommendations</span><strong>{pendingCustomizationCount}</strong><small>Customers waiting for plan follow-up.</small><span className="admin-overview-action">Review matches →</span></button>
-                <button type="button" className="admin-overview-card" onClick={() => setWorkspace("billing")}><span className="admin-overview-label">Recent payments</span><strong>{payments.length}</strong><small>Payment records loaded into this view.</small><span className="admin-overview-action">Open billing →</span></button>
-                <button type="button" className="admin-overview-card" onClick={() => setWorkspace("announcements")}><span className="admin-overview-label">Published notices</span><strong>{publishedAnnouncementCount}</strong><small>Customer announcements currently published.</small><span className="admin-overview-action">Manage notices →</span></button>
-              </div>
-              <article className="card manager-boundaries-card"><div className="badge card-badge">Access Boundary</div><h2>Manager privileges stop at operations</h2><p>Monitoring agents, router setup credentials, node deletion, service-catalog deletion, staff roles, backups, and security administration stay in the Admin Console.</p></article>
+              <div className="admin-workspace-heading"><h2>Operations overview</h2></div>
+              <article className="card">
+                <h3>Find a customer</h3>
+                <form className={styles.lookup} onSubmit={(event) => { event.preventDefault(); setWorkspace("customers"); }}>
+                  <input aria-label="Search customers" value={customerSearch} onChange={(event) => setCustomerSearch(event.target.value)} placeholder="Name, phone or address" />
+                  <button type="submit" className="btn btn-primary">Search</button>
+                  <button type="button" className="btn btn-secondary" onClick={() => setWorkspace("billing")}>Record payment</button>
+                </form>
+              </article>
+              <section className={styles.briefing} aria-label="Work queues">
+                <article className="card">
+                  <div className={styles.queueHeading}><h3>Support</h3><span>{openTicketCount} open tickets</span></div>
+                  <ul className={styles.queue}>
+                    {tickets.filter((ticket) => ticket.status !== "resolved").slice(0, 3).map((ticket) => (
+                      <li key={ticket.id}><Link href={`/portal/tickets/${ticket.id}`}>{ticket.subject}</Link><span>#{ticket.id}</span></li>
+                    ))}
+                  </ul>
+                </article>
+                <article className="card">
+                  <div className={styles.queueHeading}><h3>Customer requests</h3><span>{openRequestCount} active service requests</span></div>
+                  <p className="field-note">{pendingCustomizationCount} plan recommendations awaiting follow-up</p>
+                </article>
+                <article className="card">
+                  <div className={styles.queueHeading}><h3>Announcements</h3><span>{publishedAnnouncementCount} published</span></div>
+                  <p className="field-note">{announcements.find((item) => item.is_published)?.title ?? "No published notice."}</p>
+                </article>
+              </section>
             </div>
           ) : null}
 
@@ -444,8 +426,46 @@ export default function ManagerPage() {
 
           {workspace === "billing" ? (
             <div className="manager-workspace"><div className="admin-workspace-heading"><div><div className="badge card-badge">Billing</div><h2>Record payments</h2><p className="page-intro">Managers can add payment records and review history. Editing or deleting historical payments remains admin-only.</p></div></div>
-              <article className="card"><form className="form-grid" onSubmit={recordPayment}><label>Customer<select value={paymentCustomerId} onChange={(event) => setPaymentCustomerId(event.target.value)} required><option value="">Choose customer</option>{customers.map((customer) => <option key={customer.id} value={customer.id}>{customer.full_name || customer.id.slice(0, 8)}</option>)}</select></label><div className="form-two-col"><label>Amount USD<input type="number" min="0.01" step="0.01" value={paymentAmount} onChange={(event) => setPaymentAmount(event.target.value)} required /></label><label>Method<select value={paymentMethod} onChange={(event) => setPaymentMethod(event.target.value)}><option value="cash">Cash</option><option value="bank_transfer">Bank transfer</option><option value="whish">Whish / transfer</option><option value="other">Other</option></select></label></div><label>Reference<input value={paymentReference} onChange={(event) => setPaymentReference(event.target.value)} placeholder="Optional receipt / reference" /></label><label>Notes<textarea rows={3} value={paymentNotes} onChange={(event) => setPaymentNotes(event.target.value)} /></label><button className="btn btn-primary" type="submit" disabled={savingPayment}>{savingPayment ? "Recording..." : "Record Payment"}</button></form></article>
-              <div className="manager-payment-list admin-scroll-list">{payments.map((payment) => <div className="manager-payment-row" key={payment.id}><div><strong>${Number(payment.amount_usd).toFixed(2)} · {customerMap.get(payment.customer_id ?? "")?.full_name || "Deleted / unknown account"}</strong><span>{formatStatus(payment.payment_method)} · {formatDateTime(payment.paid_at)}{payment.reference ? ` · ${payment.reference}` : ""}</span></div></div>)}{!payments.length ? <p className="empty-state">No payment records loaded.</p> : null}</div>
+              <article className="card">
+                {!paymentCustomer ? (
+                  <>
+                    <label className={styles.paymentLookup}>
+                      Find a customer
+                      <input type="search" value={paymentCustomerSearch} onChange={(event) => setPaymentCustomerSearch(event.target.value)} placeholder="Name, phone or customer ID" />
+                    </label>
+                    <ul className={styles.queue}>
+                      {paymentMatches.map((customer) => (
+                        <li key={customer.id}>
+                          <button type="button" className="btn btn-secondary btn-compact" onClick={() => setPaymentCustomerId(customer.id)}>
+                            {customer.full_name || "Unnamed customer"} · {customer.phone || customer.id.slice(0, 8)}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                    {paymentQuery && paymentMatches.length === 0 && <p className="field-note">No customers match your search.</p>}
+                  </>
+                ) : (
+                  <form className="form-grid" onSubmit={recordPayment}>
+                    <div className="section-heading-row">
+                      <div><strong>{paymentCustomer.full_name || "Unnamed customer"}</strong><p className="field-note">{paymentCustomer.phone || paymentCustomer.id.slice(0, 8)}</p></div>
+                      <button type="button" className="btn btn-secondary btn-compact" onClick={() => setPaymentCustomerId("")} disabled={savingPayment}>Change customer</button>
+                    </div>
+                    <div className="form-two-col">
+                      <label>Amount (USD)<input type="number" min="0.01" step="0.01" value={paymentAmount} onChange={(event) => setPaymentAmount(event.target.value)} required /></label>
+                      <label>Payment method
+                        <select value={paymentMethod} onChange={(event) => setPaymentMethod(event.target.value as PaymentMethod)}>
+                          {paymentMethods.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+                        </select>
+                      </label>
+                    </div>
+                    <label>Reference (optional)<input value={paymentReference} onChange={(event) => setPaymentReference(event.target.value)} /></label>
+                    <label>Notes (optional)<textarea rows={3} value={paymentNotes} onChange={(event) => setPaymentNotes(event.target.value)} /></label>
+                    <button className="btn btn-primary" type="submit" disabled={savingPayment}>{savingPayment ? "Recording…" : "Record payment"}</button>
+                  </form>
+                )}
+              </article>
+              <h3>Recent payments</h3>
+              <div className="manager-payment-list admin-scroll-list">{payments.map((payment) => <div className="manager-payment-row" key={payment.id}><div><strong>${Number(payment.amount_usd).toFixed(2)} · {customerMap.get(payment.customer_id ?? "")?.full_name || "Deleted / unknown account"}</strong><span>{paymentMethodLabel(payment.payment_method)} · {formatDateTime(payment.paid_at)}{payment.reference ? ` · ${payment.reference}` : ""}</span></div></div>)}{!payments.length ? <p className="empty-state">No payment records loaded.</p> : null}</div>
             </div>
           ) : null}
 

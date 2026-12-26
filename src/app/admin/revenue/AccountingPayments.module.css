@@ -1,0 +1,71 @@
+.panel {
+  display: grid;
+  gap: 0.85rem;
+}
+
+.panel h2,
+.panel p {
+  margin: 0;
+}
+
+.panel {
+  scroll-margin-top: 6rem;
+}
+
+.fields {
+  display: grid;
+  gap: 0.9rem;
+  min-inline-size: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.fields > button {
+  justify-self: start;
+}
+
+.results {
+  display: grid;
+  gap: 0.4rem;
+  max-height: 19rem;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0.2rem;
+  list-style: none;
+}
+
+.customer,
+.selected {
+  border: 1px solid rgba(110, 152, 231, 0.35);
+  border-radius: 0.65rem;
+  padding: 0.65rem 0.85rem;
+  background: rgba(64, 114, 212, 0.08);
+}
+
+.customer {
+  display: grid;
+  width: 100%;
+  text-align: start;
+  color: inherit;
+  cursor: pointer;
+}
+
+.customer:hover,
+.customer:focus-visible {
+  background: rgba(64, 114, 212, 0.24);
+}
+
+.selected {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.selected small,
+.customer small {
+  display: block;
+  opacity: 0.8;
+}
